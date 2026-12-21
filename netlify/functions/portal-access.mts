@@ -90,7 +90,28 @@ export default async function handler(request: Request): Promise<Response> {
         sql`select * from app.list_my_organizations()`,
       ])
       const memberships = (result[1] as OrganizationMembership[]).filter(isMembership)
-      return json({ ok: true, memberships })
+      const organizationId = new URL(request.url).searchParams.get('organizationId')
+      const portal = new URL(request.url).searchParams.get('portal')
+      const selected = organizationId ? memberships.find(item => item.organization_id === organizationId) : null
+      if (organizationId && !selected) return json({ ok: false, error: 'No active membership exists for this organisation.' }, 403)
+      const membershipSet = selected ? [selected] : memberships
+      const eligible = membershipSet.filter(item => portal === 'employee'
+        ? item.member_role === 'employee'
+        : portal === 'workspace'
+          ? item.member_role !== 'employee'
+          : true)
+      const dashboardForRole: Record<OrganizationMembership['member_role'], string> = {
+        owner: '/app/owner',
+        admin: '/app/admin',
+        hr_manager: '/app/hr',
+        supervisor: '/app/supervisor',
+        auditor: '/app/audit',
+        employee: '/employee/home',
+      }
+      return json({
+        ok: true,
+        memberships: eligible.map(item => ({ ...item, dashboardPath: dashboardForRole[item.member_role] })),
+      })
     }
 
     if (!identity.email || !identity.emailVerified) {
