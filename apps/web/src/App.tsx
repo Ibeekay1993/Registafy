@@ -5,7 +5,7 @@ import { authClient, authConfigurationReady } from './auth-client'
 type AuthSession = { user: { id: string; name?: string | null; email?: string | null } }
 type Portal = 'workspace' | 'employee'
 type Membership = { organization_id: string; display_name: string; slug: string; member_role: string; organization_status: string; dashboardPath: string }
-type Page = 'home' | 'workspace-login' | 'workspace-create' | 'employee-login'
+type Page = 'home' | 'workspace-login' | 'workspace-create' | 'employee-login' | 'dashboard'
 
 const capabilities = [
   { icon: Users, title: 'People operations', detail: 'Bring teams, roles and workforce records into one organised workspace.' },
@@ -18,6 +18,7 @@ function resolvePage(pathname: string, hostname: string): Page {
   if (path === '/workspace/create') return 'workspace-create'
   if (path === '/workspace' || path === '/workspace/login') return 'workspace-login'
   if (path === '/employee' || path === '/employee/login') return 'employee-login'
+  if (path === '/employee/home' || path.startsWith('/app/')) return 'dashboard'
   if (hostname.startsWith('employee.')) return 'employee-login'
   if (hostname.startsWith('app.')) return 'workspace-login'
   return 'home'
@@ -218,7 +219,7 @@ function LoginPage({ portal }: { portal: Portal }) {
             <b className="membership-heading">{membershipLoading ? 'Checking your access…' : memberships.length ? 'Your authorised access' : 'No active portal membership found'}</b>
             {memberships.map(item => <div className="membership-item" key={item.organization_id}>
               <span><b>{item.display_name}</b><small>{item.member_role.replace('_', ' ')} · {item.organization_status}</small></span>
-              <a href={item.dashboardPath}>{item.member_role === 'employee' ? 'Employee access' : 'Open workspace'} <ArrowRight size={14} /></a>
+              <a href={`${item.dashboardPath}?organizationId=${encodeURIComponent(item.organization_id)}`}>{item.member_role === 'employee' ? 'Employee access' : 'Open workspace'} <ArrowRight size={14} /></a>
             </div>)}
             {!membershipLoading && memberships.length === 0 && <p className="membership-empty">{isEmployee ? 'Ask your organisation administrator to activate your employee account.' : 'You do not yet have an active organisation membership. If you are setting up an organisation, start workspace creation.'}</p>}
             {!isEmployee && !membershipLoading && <a className="text-link" href="/workspace/create" onClick={event => { event.preventDefault(); navigate('/workspace/create') }}>Create a workspace</a>}
@@ -245,6 +246,90 @@ function LoginPage({ portal }: { portal: Portal }) {
   </main>
 }
 
+
+function DashboardPage() {
+  const [status, setStatus] = useState<'checking' | 'allowed' | 'denied'>('checking')
+  const [membership, setMembership] = useState<Membership | null>(null)
+  const [userEmail, setUserEmail] = useState('')
+  const [message, setMessage] = useState('Verifying your organisation membership and role…')
+  const [busy, setBusy] = useState(false)
+  const path = window.location.pathname
+  const organizationId = new URLSearchParams(window.location.search).get('organizationId') || ''
+  const isEmployeeRoute = path === '/employee/home'
+
+  useEffect(() => {
+    let active = true
+    const verify = async () => {
+      if (!authClient || !organizationId) {
+        if (active) { setStatus('denied'); setMessage('A valid organisation selection is required. Return to your portal and sign in again.') }
+        return
+      }
+      try {
+        const [sessionResult, userResult] = await Promise.all([authClient.getSession(), authClient.getUser()])
+        const token = sessionResult.data?.session?.access_token
+        const user = userResult.data?.user
+        if (!token || !user) throw new Error('Sign in required')
+        const identityResponse = await fetch('/api/auth/session', { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' })
+        if (!identityResponse.ok) throw new Error('Your identity could not be verified.')
+        const identity = await identityResponse.json() as { authenticated?: boolean; subject?: string }
+        if (identity.authenticated !== true || identity.subject !== user.id) throw new Error('Your identity could not be verified.')
+        const portal = isEmployeeRoute ? 'employee' : 'workspace'
+        const accessResponse = await fetch(`/api/portal-access?portal=${portal}&organizationId=${encodeURIComponent(organizationId)}`, {
+          headers: { Authorization: `Bearer ${token}` }, cache: 'no-store',
+        })
+        if (!accessResponse.ok) throw new Error('You do not have an active membership for this organisation.')
+        const access = await accessResponse.json() as { memberships?: Membership[] }
+        const matched = access.memberships?.find(item => item.organization_id === organizationId && item.dashboardPath === path)
+        if (!matched) throw new Error('Your assigned role does not permit access to this dashboard.')
+        if (matched.organization_status === 'suspended' || matched.organization_status === 'closed') throw new Error('This organisation workspace is not currently available.')
+        if (matched.organization_status !== 'active' && matched.member_role !== 'owner') throw new Error('This organisation is not yet active. Contact its owner.')
+        if (active) {
+          setMembership(matched)
+          setUserEmail(user.email || '')
+          setStatus('allowed')
+          setMessage(matched.organization_status === 'pending' ? 'Your organisation workspace is awaiting activation. Only owner onboarding access is available.' : 'Your membership and role have been verified.')
+        }
+      } catch (error) {
+        if (active) { setStatus('denied'); setMessage(error instanceof Error ? error.message : 'Access could not be verified.') }
+      }
+    }
+    void verify()
+    return () => { active = false }
+  }, [organizationId, path, isEmployeeRoute])
+
+  const signOut = async () => {
+    if (!authClient) return
+    setBusy(true)
+    try { await authClient.signOut(); navigate(isEmployeeRoute ? '/employee' : '/workspace') }
+    finally { setBusy(false) }
+  }
+
+  return <main className="entry-page">
+    <EntryHeader />
+    <section className="single-panel-wrap">
+      <section className="access-panel login-panel">
+        <div className="access-panel-top"><div className="access-icon">{isEmployeeRoute ? <CircleUserRound size={22}/> : <BriefcaseBusiness size={22}/>}</div><span className="access-eyebrow">REGISTAFY SECURE WORKSPACE</span></div>
+        {status === 'checking' ? <div className="auth-loading"><LoaderCircle size={20} className="spin"/> {message}</div> : status === 'denied' ? <>
+          <h2>Access not authorised</h2>
+          <p className="access-description">{message}</p>
+          <button className="auth-submit" onClick={() => navigate(isEmployeeRoute ? '/employee' : '/workspace')}>Return to sign in</button>
+        </> : <>
+          <h2>{membership?.display_name}</h2>
+          <p className="access-description">Signed in as {userEmail || 'your account'} · {membership?.member_role.replace('_',' ')}</p>
+          <div className="access-divider"/>
+          <div className="provisioning-state"><span className="access-state-indicator"/><div><b>{membership?.organization_status === 'pending' ? 'Workspace pending activation' : 'Role-authorised portal access'}</b><p>{message}</p></div></div>
+          <div className="access-guidance"><ShieldCheck size={16}/><span>Access was checked against your current server-side organisation membership. Changing this URL cannot grant a different role.</span></div>
+          <div className="membership-list"><b className="membership-heading">Your authorised role</b><div className="membership-item"><span><b>{membership?.member_role.replace('_',' ')}</b><small>{membership?.slug}</small></span><span className="membership-state">Verified</span></div></div>
+          <p className="membership-empty">The role-protected portal shell is available. Workforce records, attendance and management actions remain disabled until their individual server APIs and permission tests are completed.</p>
+          <button className="auth-submit auth-secondary" onClick={signOut} disabled={busy}><LogOut size={16}/> {busy ? 'Please wait…' : 'Sign out'}</button>
+        </>}
+        <div className="access-footer"><span><LockKeyhole size={13}/> Protected {isEmployeeRoute ? 'employee' : 'organisation'} route</span><span>REGISTAFY</span></div>
+      </section>
+    </section>
+    <Footer/>
+  </main>
+}
+
 export default function App() {
   const [locationKey, setLocationKey] = useState(() => window.location.pathname + window.location.hostname)
   useEffect(() => {
@@ -256,5 +341,6 @@ export default function App() {
   if (page === 'workspace-create') return <WorkspaceCreatePage />
   if (page === 'workspace-login') return <LoginPage portal="workspace" />
   if (page === 'employee-login') return <LoginPage portal="employee" />
+  if (page === 'dashboard') return <DashboardPage />
   return <HomePage />
 }
