@@ -41,9 +41,21 @@ The existing health check was tested using the connection configured in Netlify.
 Before enabling application CRUD:
 1. Create a separate Neon role named `registafy_runtime` with its own password in the Neon Console.
 2. Use its pooled connection string for the Netlify runtime `DATABASE_URL` only after the schema and grants are ready.
-3. Grant only the required schema/table privileges and EXECUTE access to the reviewed helper functions. Do not make this role an owner, superuser or migration administrator.
-4. Keep the owner/migration connection out of Netlify runtime variables. Use it only in the Neon SQL Editor for reviewed migrations.
-5. Ensure every backend query sets transaction-local user and organisation context from a verified identity token. The RLS policies depend on this context.
+3. Do not make this role an owner, superuser or migration administrator. After creating it, run the following grants in the Neon SQL Editor as the project owner:
+
+```sql
+GRANT USAGE ON SCHEMA app TO registafy_runtime;
+GRANT SELECT ON ALL TABLES IN SCHEMA app TO registafy_runtime;
+GRANT INSERT, UPDATE ON app.employees, app.sites, app.shifts, app.shift_assignments TO registafy_runtime;
+GRANT EXECUTE ON FUNCTION app.current_auth_user_id() TO registafy_runtime;
+GRANT EXECUTE ON FUNCTION app.current_organization_id() TO registafy_runtime;
+GRANT EXECUTE ON FUNCTION app.has_organization_role(uuid, text[]) TO registafy_runtime;
+```
+
+These grants intentionally omit direct writes to organisation memberships, attendance events, attendance reviews and audit events. Those will be exposed only through reviewed server-side commands.
+4. Replace Netlify's current `DATABASE_URL` with the pooled connection string for `registafy_runtime` after the schema and grants are ready. The existing owner connection was used only to prove connectivity; do not use it for application queries.
+5. Keep the owner/migration connection out of Netlify runtime variables. Use it only in the Neon SQL Editor for reviewed migrations.
+6. Ensure every backend query sets transaction-local user and organisation context from a verified identity token. The RLS policies depend on this context. Never accept either context value from the request body.
 
 A table owner can bypass ordinary row-level security. Therefore, merely enabling RLS while the application connects as the table owner is not sufficient.
 
