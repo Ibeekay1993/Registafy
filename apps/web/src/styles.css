@@ -67,3 +67,28 @@ body{margin:0;min-width:320px;min-height:100vh}
 .auth-loading{display:flex;align-items:center;gap:10px;color:#718178;font-size:13px;padding:12px 0}
 .spin{animation:auth-spin 1s linear infinite}
 @keyframes auth-spin{to{transform:rotate(360deg)}}
+
+/* Separate REGISTAFY portal entry points */
+.portal-layout{grid-template-columns:minmax(0,1.1fr) minmax(360px,.82fr)}
+.portal-panel{padding-top:34px}
+.portal-panel h2{margin:16px 0 9px}
+.portal-choice{display:grid;grid-template-columns:46px 1fr 18px;align-items:center;gap:13px;padding:16px 13px;margin-top:13px;border:1px solid #e5ece5;border-radius:12px;text-decoration:none;color:#29483b;background:#fff;transition:border-color .16s,transform .16s,box-shadow .16s}
+.portal-choice:hover{border-color:#a9c8b1;transform:translateY(-1px);box-shadow:0 8px 22px rgba(24,57,44,.06)}
+.portal-choice>svg{color:#71927c}
+.portal-choice-icon{width:44px;height:44px;display:grid;place-items:center;border-radius:11px;background:#eff5ef;color:#34745b}
+.portal-choice b{display:block;font-size:13px;font-weight:700;margin-bottom:4px}
+.portal-choice small{display:block;color:#839087;font-size:11px;line-height:1.55}
+.portal-create{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-top:22px;padding-top:18px;border-top:1px solid #edf0ec;color:#87938a;font-size:11px}
+.portal-create a,.text-link{display:inline-flex;align-items:center;gap:6px;color:#28684e;font-size:11px;font-weight:700;text-decoration:none}
+.portal-create a:hover,.text-link:hover{text-decoration:underline}
+.single-panel-wrap{width:min(520px,calc(100% - 36px));margin:auto;display:grid;place-items:center;flex:1;padding:58px 0}
+.login-panel,.onboarding-panel{width:100%;max-width:500px}
+.onboarding-title{font:700 clamp(30px,5vw,40px)/1.15 Manrope,sans-serif;letter-spacing:-1.7px;color:#193b30;margin:13px 0 13px}
+.provisioning-state{display:flex;align-items:flex-start;gap:12px;padding:15px;border:1px solid #eee6d8;border-radius:11px;background:#fffaf2}
+.provisioning-state .access-state-indicator{background:#d49a50;box-shadow:0 0 0 4px #fbf0df}
+.provisioning-state b{display:block;color:#465447;font-size:12px}
+.provisioning-state p{margin:6px 0 0;color:#788278;font-size:11px;line-height:1.7}
+.auth-disabled{background:#e8eee8;color:#8b978e;cursor:not-allowed;margin-top:18px}
+.text-link{justify-content:center;width:100%;margin-top:17px}
+@media(max-width:900px){.portal-layout{grid-template-columns:1fr minmax(320px,.85fr)}}
+@media(max-width:720px){.portal-layout{grid-template-columns:1fr}.single-panel-wrap{padding:42px 0}.portal-choice{padding:14px 11px}}
