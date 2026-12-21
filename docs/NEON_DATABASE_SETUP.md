@@ -95,3 +95,8 @@ The endpoint is intentionally disabled unless the server-only Netlify variable `
 Route: `/api/portal-access`. GET lists only active memberships belonging to the verified identity. Optional `portal=workspace` or `portal=employee` filters which role classes may enter that portal. An optional `organizationId` must match one of the verified user's active memberships. POST creates the organisation and first owner membership atomically via the database function.
 
 Activation remains incomplete until the owner has applied the migrations and the runtime role is connected; CI success cannot prove database activation.
+
+
+## One-file initial setup option
+
+For a single SQL Editor execution, use [`db/REGISTAFY_NEON_INITIAL_SETUP.sql`](../db/REGISTAFY_NEON_INITIAL_SETUP.sql). It combines migrations 002, 003 and 004 in dependency order inside one transaction. Run it once as the Neon project migration owner. It does not create `registafy_runtime` or apply migration 005; those remain a separate step after the runtime role has been created in Neon Console.
