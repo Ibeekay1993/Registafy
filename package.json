@@ -14,7 +14,8 @@
     "build:employee": "pnpm --filter @registafy/employee build"
   },
   "dependencies": {
-    "@neondatabase/serverless": "^1.2.2"
+    "@neondatabase/serverless": "^1.2.2",
+    "jose": "^6.1.0"
   },
   "devDependencies": {
     "typescript": "^5.7.3"
