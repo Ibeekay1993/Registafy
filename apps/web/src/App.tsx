@@ -1,4 +1,10 @@
-import { ArrowUpRight, Building2, CheckCircle2, LockKeyhole, ShieldCheck, Users, Workflow } from 'lucide-react'
+import { FormEvent, useEffect, useState } from 'react'
+import { Building2, CheckCircle2, LockKeyhole, ShieldCheck, Users, Workflow, LogOut, LoaderCircle } from 'lucide-react'
+import { authClient, authConfigurationReady } from './auth-client'
+
+type AuthSession = {
+  user: { name?: string | null; email?: string | null }
+}
 
 const capabilities = [
   { icon: Users, title: 'People operations', detail: 'Bring teams, roles and workforce records into one organised workspace.' },
@@ -7,6 +13,69 @@ const capabilities = [
 ]
 
 export default function App() {
+  const [session, setSession] = useState<AuthSession | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [submitting, setSubmitting] = useState(false)
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [message, setMessage] = useState('')
+
+  useEffect(() => {
+    let active = true
+    const loadSession = async () => {
+      if (!authClient) {
+        if (active) setLoading(false)
+        return
+      }
+      try {
+        const result = await authClient.getSession()
+        if (active) setSession((result.data?.user ? result.data : null) as AuthSession | null)
+      } catch {
+        if (active) setMessage('We could not check your sign-in session. Please try again.')
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+    void loadSession()
+    return () => { active = false }
+  }, [])
+
+  const handleSignIn = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!authClient) return
+    setSubmitting(true)
+    setMessage('')
+    try {
+      const result = await authClient.signIn.email({ email: email.trim(), password })
+      if (result.error) {
+        setMessage(result.error.message || 'Sign-in was unsuccessful. Check your details and try again.')
+      } else {
+        const current = await authClient.getSession()
+        setSession((current.data?.user ? current.data : null) as AuthSession | null)
+        setPassword('')
+        setMessage('')
+      }
+    } catch {
+      setMessage('We could not complete sign-in. Please try again.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleSignOut = async () => {
+    if (!authClient) return
+    setSubmitting(true)
+    try {
+      await authClient.signOut()
+      setSession(null)
+      setMessage('You have been signed out.')
+    } catch {
+      setMessage('Sign-out could not be completed. Please try again.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   return (
     <main className="entry-page">
       <header className="entry-header">
@@ -24,7 +93,6 @@ export default function App() {
           <div className="entry-kicker"><span /> WORKFORCE, IN RHYTHM</div>
           <h1>Bring your people and operations <em>into sync.</em></h1>
           <p className="entry-intro">A considered workspace for managing teams, attendance and the everyday work that keeps your organisation moving.</p>
-
           <div className="entry-capabilities">
             {capabilities.map(({ icon: Icon, title, detail }) => (
               <div className="entry-capability" key={title}>
@@ -33,7 +101,6 @@ export default function App() {
               </div>
             ))}
           </div>
-
           <div className="entry-trust-note">
             <ShieldCheck size={16} />
             <span>Designed for clear accountability across every team.</span>
@@ -45,24 +112,49 @@ export default function App() {
             <div className="access-icon"><Building2 size={22} strokeWidth={1.7} /></div>
             <span className="access-eyebrow">YOUR WORKSPACE</span>
           </div>
-          <h2 id="access-title">Welcome to Registafy</h2>
-          <p className="access-description">Your organisation's workspace will be available here when your account has been set up.</p>
-
-          <div className="access-divider" />
-
-          <div className="access-state">
-            <span className="access-state-indicator" />
-            <div>
-              <b>Workspace access is being prepared</b>
-              <p>Account registration and sign-in are not open yet. You don't need to do anything on this page for now.</p>
-            </div>
-          </div>
-
-          <div className="access-guidance">
-            <CheckCircle2 size={16} />
-            <span>Once access opens, your organisation will provide the right sign-in details.</span>
-          </div>
-
+          {loading ? (
+            <div className="auth-loading"><LoaderCircle size={20} className="spin" /> Checking your secure session…</div>
+          ) : session ? (
+            <>
+              <h2 id="access-title">You're signed in</h2>
+              <p className="access-description">Signed in as {session.user.email || session.user.name || 'your account'}.</p>
+              <div className="access-divider" />
+              <div className="access-state">
+                <span className="access-state-indicator" />
+                <div>
+                  <b>Organisation access is not yet assigned</b>
+                  <p>Your identity is authenticated, but REGISTAFY has not yet confirmed an active organisation membership. Workforce records remain unavailable until that check is implemented.</p>
+                </div>
+              </div>
+              <button className="auth-submit auth-secondary" type="button" onClick={handleSignOut} disabled={submitting}>
+                <LogOut size={16} /> {submitting ? 'Please wait…' : 'Sign out'}
+              </button>
+            </>
+          ) : (
+            <>
+              <h2 id="access-title">Welcome back</h2>
+              <p className="access-description">Sign in with the account provided by your organisation.</p>
+              <div className="access-divider" />
+              {!authConfigurationReady ? (
+                <div className="auth-notice">Secure sign-in is not configured for this deployment yet. Please contact your REGISTAFY administrator.</div>
+              ) : (
+                <form className="auth-form" onSubmit={handleSignIn}>
+                  <label htmlFor="email">Work email</label>
+                  <input id="email" type="email" autoComplete="username" required value={email} onChange={event => setEmail(event.target.value)} placeholder="you@organisation.com" />
+                  <label htmlFor="password">Password</label>
+                  <input id="password" type="password" autoComplete="current-password" required value={password} onChange={event => setPassword(event.target.value)} placeholder="Enter your password" />
+                  <button className="auth-submit" type="submit" disabled={submitting}>
+                    {submitting ? <><LoaderCircle size={16} className="spin" /> Signing in…</> : 'Sign in securely'}
+                  </button>
+                </form>
+              )}
+              {message && <p className="auth-message" role="status">{message}</p>}
+              <div className="access-guidance">
+                <CheckCircle2 size={16} />
+                <span>Access is limited to accounts with an authorised organisation membership. New account registration is not available here.</span>
+              </div>
+            </>
+          )}
           <div className="access-footer">
             <span><LockKeyhole size={13} /> Private organisation access</span>
             <span>REGISTAFY</span>
