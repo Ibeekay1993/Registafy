@@ -30,10 +30,12 @@ function getConfig() {
   const jwksUrl = process.env.NEON_AUTH_JWKS_URL
   const authBaseUrl = process.env.NEON_AUTH_BASE_URL
   if (!databaseUrl || !jwksUrl || !authBaseUrl) return null
-  const jwks = new URL(jwksUrl)
-  const base = new URL(authBaseUrl)
-  if (jwks.protocol !== 'https:' || base.protocol !== 'https:') return null
-  return { databaseUrl, jwksUrl: jwks, issuer: base.origin, audience: base.origin }
+  try {
+    const jwks = new URL(jwksUrl)
+    const base = new URL(authBaseUrl)
+    if (jwks.protocol !== 'https:' || base.protocol !== 'https:') return null
+    return { databaseUrl, jwksUrl: jwks, issuer: base.origin, audience: base.origin }
+  } catch { return null }
 }
 
 async function verifyIdentity(request: Request, config: NonNullable<ReturnType<typeof getConfig>>): Promise<VerifiedIdentity | null> {
@@ -119,6 +121,7 @@ export default async function handler(request: Request): Promise<Response> {
       return json({ ok: false, error: 'A verified email address is required to create an organisation workspace.' }, 403)
     }
 
+    if (!request.headers.get('content-type')?.toLowerCase().includes('application/json')) return json({ ok: false, error: 'Content-Type must be application/json' }, 415)
     let body: unknown
     try { body = await request.json() } catch { return json({ ok: false, error: 'Invalid request body' }, 400) }
     if (!body || typeof body !== 'object') return json({ ok: false, error: 'Invalid request body' }, 400)
