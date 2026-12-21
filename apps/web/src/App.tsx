@@ -42,9 +42,9 @@ export default function App() {
         return
       }
       try {
-        const result = await authClient.getSession()
+        const [result, userResult] = await Promise.all([authClient.getSession(), authClient.getUser()])
         if (active) {
-          const nextSession = (result.data?.user ? result.data : null) as AuthSession | null
+          const nextSession = (userResult.data?.user ? { user: userResult.data.user } : null) as AuthSession | null
           setSession(nextSession)
           const token = result.data?.session?.access_token
           if (nextSession && token) setServerVerified(await verifyServerIdentity(token, nextSession.user.id))
@@ -69,8 +69,8 @@ export default function App() {
       if (result.error) {
         setMessage(result.error.message || 'Sign-in was unsuccessful. Check your details and try again.')
       } else {
-        const current = await authClient.getSession()
-        const nextSession = (current.data?.user ? current.data : null) as AuthSession | null
+        const [current, userResult] = await Promise.all([authClient.getSession(), authClient.getUser()])
+        const nextSession = (userResult.data?.user ? { user: userResult.data.user } : null) as AuthSession | null
         setSession(nextSession)
         const token = current.data?.session?.access_token
         setServerVerified(nextSession && token ? await verifyServerIdentity(token, nextSession.user.id) : false)
