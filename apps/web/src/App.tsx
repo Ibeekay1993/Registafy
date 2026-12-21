@@ -23,7 +23,8 @@ export default function App() {
 
   const verifyServerIdentity = async (expectedSubject: string) => {
     if (!authClient) return false
-    const token = await authClient.getJWTToken()
+    const tokenResult = await authClient.token()
+    const token = tokenResult.data?.token
     if (!token) return false
     const response = await fetch('/api/auth/session', {
       method: 'GET',
@@ -73,7 +74,7 @@ export default function App() {
         const current = await authClient.getSession()
         const nextSession = (current.data?.user ? current.data : null) as AuthSession | null
         setSession(nextSession)
-        setServerVerified(nextSession ? await verifyServerIdentity() : false)
+        setServerVerified(nextSession ? await verifyServerIdentity(nextSession.user.id) : false)
         setPassword('')
         setMessage('')
       }
@@ -145,8 +146,8 @@ export default function App() {
               <div className="access-state">
                 <span className="access-state-indicator" />
                 <div>
-                  <b>Organisation access is not yet assigned</b>
-                  <p>Your identity is authenticated, but REGISTAFY has not yet confirmed an active organisation membership. Workforce records remain unavailable until that check is implemented.</p>
+                  <b>{serverVerified ? 'Server identity verified' : 'Server verification is not complete'}</b>
+                  <p>{serverVerified ? 'Neon confirmed your identity token with the server. Organisation membership and role authorisation are separate checks and are not yet connected.' : 'Your Neon session is active, but the Netlify JWT verification step could not be completed. Organisation access remains unavailable until verification and membership checks are in place.'}</p>
                 </div>
               </div>
               <button className="auth-submit auth-secondary" type="button" onClick={handleSignOut} disabled={submitting}>
