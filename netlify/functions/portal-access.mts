@@ -1,0 +1,127 @@
+import { neon } from '@neondatabase/serverless'
+import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose'
+
+type VerifiedIdentity = { subject: string; email: string; emailVerified: boolean }
+type OrganizationMembership = {
+  organization_id: string
+  legal_name: string
+  display_name: string
+  slug: string
+  timezone: string
+  organization_status: string
+  member_role: 'owner' | 'admin' | 'hr_manager' | 'supervisor' | 'auditor' | 'employee'
+}
+
+const json = (body: Record<string, unknown>, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store, max-age=0',
+      'x-content-type-options': 'nosniff',
+      'vary': 'Authorization',
+    },
+  })
+
+let remoteKeys: ReturnType<typeof createRemoteJWKSet> | null = null
+
+function getConfig() {
+  const databaseUrl = process.env.DATABASE_URL
+  const jwksUrl = process.env.NEON_AUTH_JWKS_URL
+  const authBaseUrl = process.env.NEON_AUTH_BASE_URL
+  if (!databaseUrl || !jwksUrl || !authBaseUrl) return null
+  const jwks = new URL(jwksUrl)
+  const base = new URL(authBaseUrl)
+  if (jwks.protocol !== 'https:' || base.protocol !== 'https:') return null
+  return { databaseUrl, jwksUrl: jwks, issuer: base.origin, audience: base.origin }
+}
+
+async function verifyIdentity(request: Request, config: NonNullable<ReturnType<typeof getConfig>>): Promise<VerifiedIdentity | null> {
+  const authorization = request.headers.get('authorization')
+  if (!authorization?.toLowerCase().startsWith('bearer ')) return null
+  const token = authorization.slice(7).trim()
+  if (!token) return null
+  remoteKeys ??= createRemoteJWKSet(config.jwksUrl)
+  const { payload } = await jwtVerify(token, remoteKeys, {
+    issuer: config.issuer,
+    audience: config.audience,
+    algorithms: ['EdDSA'],
+  })
+  if (typeof payload.sub !== 'string' || !payload.sub) return null
+  const claims = payload as JWTPayload & { email?: unknown; email_verified?: unknown }
+  return {
+    subject: payload.sub,
+    email: typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '',
+    emailVerified: claims.email_verified === true,
+  }
+}
+
+function isMembership(value: unknown): value is OrganizationMembership {
+  if (!value || typeof value !== 'object') return false
+  const item = value as Record<string, unknown>
+  return typeof item.organization_id === 'string'
+    && typeof item.display_name === 'string'
+    && typeof item.slug === 'string'
+    && ['owner', 'admin', 'hr_manager', 'supervisor', 'auditor', 'employee'].includes(String(item.member_role))
+}
+
+function validSlug(slug: string) {
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) && slug.length >= 3 && slug.length <= 48
+}
+
+export default async function handler(request: Request): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'POST') return json({ ok: false, error: 'Method not allowed' }, 405)
+  const config = getConfig()
+  if (!config) return json({ ok: false, error: 'Access service is not configured' }, 503)
+
+  let identity: VerifiedIdentity | null
+  try {
+    identity = await verifyIdentity(request, config)
+  } catch {
+    return json({ ok: false, error: 'Invalid or expired session' }, 401)
+  }
+  if (!identity) return json({ ok: false, error: 'Authentication required' }, 401)
+
+  try {
+    const sql = neon(config.databaseUrl)
+    if (request.method === 'GET') {
+      const result = await sql.transaction([
+        sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+        sql`select * from app.list_my_organizations()`,
+      ])
+      const memberships = (result[1] as OrganizationMembership[]).filter(isMembership)
+      return json({ ok: true, memberships })
+    }
+
+    if (!identity.email || !identity.emailVerified) {
+      return json({ ok: false, error: 'A verified email address is required to create an organisation workspace.' }, 403)
+    }
+
+    let body: unknown
+    try { body = await request.json() } catch { return json({ ok: false, error: 'Invalid request body' }, 400) }
+    if (!body || typeof body !== 'object') return json({ ok: false, error: 'Invalid request body' }, 400)
+    const input = body as Record<string, unknown>
+    const legalName = typeof input.legalName === 'string' ? input.legalName.trim() : ''
+    const displayName = typeof input.displayName === 'string' ? input.displayName.trim() : ''
+    const slug = typeof input.slug === 'string' ? input.slug.trim().toLowerCase() : ''
+    const timezone = typeof input.timezone === 'string' ? input.timezone.trim() : 'Africa/Lagos'
+    if (legalName.length < 2 || legalName.length > 200 || displayName.length < 2 || displayName.length > 120 || !validSlug(slug) || timezone.length > 100) {
+      return json({ ok: false, error: 'Check the organisation name, workspace address and timezone.' }, 400)
+    }
+
+    const result = await sql.transaction([
+      sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+      sql`select app.create_organization(${legalName}, ${displayName}, ${slug}, ${identity.email}, ${timezone}) as organization_id`,
+    ])
+    const created = (result[1] as Array<{ organization_id: string }>)[0]
+    if (!created?.organization_id) return json({ ok: false, error: 'Workspace creation could not be confirmed.' }, 500)
+    return json({ ok: true, organizationId: created.organization_id, role: 'owner', status: 'pending' }, 201)
+  } catch (error) {
+    const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : ''
+    if (code === '23505') return json({ ok: false, error: 'That workspace address is already in use. Choose another.' }, 409)
+    if (code === '42883' || code === '42P01' || code === '3F000') {
+      return json({ ok: false, error: 'Organisation services are not activated in the database yet.' }, 503)
+    }
+    return json({ ok: false, error: 'The organisation access request could not be completed.' }, 503)
+  }
+}
