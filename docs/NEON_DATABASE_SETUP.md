@@ -70,6 +70,24 @@ The existing file under `supabase/migrations/` is a Supabase-oriented draft. It 
 - Netlify function source and routing: deployed.
 - Netlify-to-Neon read-only health check: verified; endpoint returned `{"ok":true,"database":"connected"}`.
 - Neon-native core schema and RLS migration files: committed, not yet applied.
-- Neon Managed Auth: selected architecture, not yet enabled/configured for REGISTAFY.
+- Neon Managed Auth: enabled on the production branch; the web client integration and Netlify JWT-verification endpoint are now implemented in source.
+- Netlify JWT verification requires the exact server-only `NEON_AUTH_JWKS_URL` and `NEON_AUTH_BASE_URL` values to be added to the Netlify environment before the endpoint can verify real sessions.
+- The application currently has no public sign-up screen. Sign-in does not grant organisation access; membership and role checks remain pending.
 - Application CRUD and attendance commands: not implemented.
 - Cross-tenant and role-escalation tests: not yet run.
+
+
+## Neon Auth environment variables for Netlify
+
+The production branch already has Managed Better Auth enabled. The web app uses the public `VITE_NEON_AUTH_URL` value already present in Netlify. The server-side verification function additionally requires:
+
+| Key | Scope | Value |
+|---|---|---|
+| `NEON_AUTH_BASE_URL` | Functions, Runtime | Exact Auth base URL for the production branch from Neon |
+| `NEON_AUTH_JWKS_URL` | Functions, Runtime | Exact JWKS URL for that same production branch |
+
+Do not put either server-side value in a `VITE_` variable or frontend source. Do not guess the JWKS path; copy the exact URL shown/provided by Neon. After saving these variables, trigger a new Netlify production deploy so the function receives them.
+
+The `/api/auth/session` endpoint verifies the bearer JWT signature, issuer and EdDSA algorithm, then returns only the verified subject. It does not yet perform an organisation membership lookup or permit access to workforce data. The current frontend compares the returned subject with the signed-in Neon session user ID.
+
+The Neon Auth SDK sign-in path is implemented, but live authentication is not yet verified because the exact server verification settings have not been configured and no real test account/session has been exercised.
