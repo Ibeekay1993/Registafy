@@ -133,7 +133,8 @@ create table public.attendance_events (
   foreign key (site_id,tenant_id) references public.sites(id,tenant_id) on delete restrict,
   foreign key (shift_id,tenant_id) references public.shifts(id,tenant_id) on delete restrict,
   foreign key (device_id,tenant_id) references public.devices(id,tenant_id) on delete restrict,
-  unique (tenant_id,idempotency_key)
+  unique (tenant_id,idempotency_key),
+  unique (id,tenant_id)
 );
 create index attendance_events_tenant_time on public.attendance_events(tenant_id,occurred_at desc);
 create index attendance_events_employee_time on public.attendance_events(employee_id,occurred_at desc);
@@ -146,7 +147,7 @@ create table public.attendance_reviews (
   decision text not null check (decision in ('accepted','rejected','correction_requested')),
   reason text not null,
   created_at timestamptz not null default now(),
-  foreign key (attendance_event_id) references public.attendance_events(id) on delete restrict
+  foreign key (attendance_event_id,tenant_id) references public.attendance_events(id,tenant_id) on delete restrict
 );
 
 create table public.audit_events (
