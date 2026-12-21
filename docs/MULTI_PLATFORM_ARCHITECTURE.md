@@ -33,7 +33,7 @@ Public Website / Access Hub
    |                |                   |
    +----------------+-------------------+
                     |
-      PostgreSQL / Supabase + Storage
+      Neon PostgreSQL + private object storage
                     |
        Append-only audit / monitoring
 ```
