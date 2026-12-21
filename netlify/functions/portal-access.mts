@@ -71,6 +71,7 @@ function validSlug(slug: string) {
 
 export default async function handler(request: Request): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'POST') return json({ ok: false, error: 'Method not allowed' }, 405)
+  if (process.env.REGISTAFY_ACCESS_ENABLED !== 'true') return json({ ok: false, error: 'Organisation access services are not activated.' }, 503)
   const config = getConfig()
   if (!config) return json({ ok: false, error: 'Access service is not configured' }, 503)
 
