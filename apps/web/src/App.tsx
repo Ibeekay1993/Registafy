@@ -21,11 +21,8 @@ export default function App() {
   const [message, setMessage] = useState('')
   const [serverVerified, setServerVerified] = useState(false)
 
-  const verifyServerIdentity = async (expectedSubject: string) => {
-    if (!authClient) return false
-    const tokenResult = await authClient.token()
-    const token = tokenResult.data?.token
-    if (!token) return false
+  const verifyServerIdentity = async (token: string, expectedSubject: string) => {
+    if (!authClient || !token) return false
     const response = await fetch('/api/auth/session', {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
@@ -49,7 +46,8 @@ export default function App() {
         if (active) {
           const nextSession = (result.data?.user ? result.data : null) as AuthSession | null
           setSession(nextSession)
-          if (nextSession) setServerVerified(await verifyServerIdentity(nextSession.user.id))
+          const token = result.data?.session?.access_token
+          if (nextSession && token) setServerVerified(await verifyServerIdentity(token, nextSession.user.id))
         }
       } catch {
         if (active) setMessage('We could not check your sign-in session. Please try again.')
@@ -67,14 +65,15 @@ export default function App() {
     setSubmitting(true)
     setMessage('')
     try {
-      const result = await authClient.signIn.email({ email: email.trim(), password })
+      const result = await authClient.signInWithPassword({ email: email.trim(), password })
       if (result.error) {
         setMessage(result.error.message || 'Sign-in was unsuccessful. Check your details and try again.')
       } else {
         const current = await authClient.getSession()
         const nextSession = (current.data?.user ? current.data : null) as AuthSession | null
         setSession(nextSession)
-        setServerVerified(nextSession ? await verifyServerIdentity(nextSession.user.id) : false)
+        const token = current.data?.session?.access_token
+        setServerVerified(nextSession && token ? await verifyServerIdentity(token, nextSession.user.id) : false)
         setPassword('')
         setMessage('')
       }
