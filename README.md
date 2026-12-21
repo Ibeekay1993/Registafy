@@ -6,9 +6,12 @@ REGISTAFY is a multi-tenant workforce operations platform. Every authorised empl
 
 ## Product channels
 
-- Public website and access hub: product information, sign-in and official app distribution links.
-- `apps/web`: responsive web application shell; currently shows a signed-out setup state until authentication and organisation provisioning are enabled.
-- `apps/employee`: employee PWA shell; currently shows a signed-out state until shared authentication and employee membership are enabled.
+- Public website and access hub: product information and distinct portal entry links.
+- `/workspace` and `/workspace/login`: organisation sign-in for owners, admins, HR managers, supervisors and auditors.
+- `/workspace/create`: organisation onboarding information; provisioning remains disabled until the Neon tenant schema and secure owner-creation service are live.
+- `/employee` and `/employee/login`: employee sign-in entry point.
+- `apps/web`: responsive portal hub and organisation/employee authentication entry routes.
+- `apps/employee`: employee PWA shell; its independent app delivery still needs shared auth and membership integration.
 - Android: native role-aware app for employees and organisation users; native location, secure storage and Play Integrity integrations are planned.
 - iOS: native role-aware app for employees and organisation users; native location, secure storage and App Attest evaluation are planned.
 - `supabase/migrations`: legacy Supabase-specific draft only; do not apply to Neon.
@@ -33,13 +36,13 @@ pnpm build:employee
 
 ## Current implementation status
 
-The organisation console and employee PWA no longer display illustrative people, names, metrics, shifts or attendance records. Both currently show an honest signed-out setup state. They are not yet connected to live authentication, tenant records, GPS, biometrics, device integrity or an attendance API. No real attendance event is submitted.
+The web portal routes use Neon Managed Auth for identity sign-in and a Netlify function to verify the bearer token. Identity verification is not role authorisation: membership lookup, workspace provisioning, employee activation and protected dashboards are not yet enabled. The organisation-create page is explicitly disabled until server-side provisioning is ready. The employee PWA remains a shell and is not yet integrated with shared employee membership or attendance services. No real attendance event is submitted.
 
 The PWA currently caches only the app shell. It does not queue or synchronise offline attendance. The existing Capacitor configuration is preparatory; no signed Android APK/AAB or iOS build has been produced. Native location, secure storage, Play Integrity and App Attest require implementation and physical-device testing.
 
 ## Security and geofencing
 
-The legacy migration under `supabase/migrations` was written for Supabase and must not be applied to Neon. Neon-native core schema and tenant RLS migrations are now prepared under `db/migrations`, but have not yet been applied. Neon Managed Better Auth is the selected identity direction; it is not yet enabled or wired into the app. See `docs/NEON_AUTH_AND_TENANCY.md` and `docs/NEON_DATABASE_SETUP.md`. The initial Netlify database health function performs only a read-only `SELECT 1` and does not create or modify data.
+The legacy migration under `supabase/migrations` was written for Supabase and must not be applied to Neon. Neon-native core schema and tenant RLS migrations are now prepared under `db/migrations`, but have not yet been applied. Neon Managed Better Auth is enabled and wired into the web portal for identity sign-in; REGISTAFY membership and role authorisation are still pending. See `docs/NEON_AUTH_AND_TENANCY.md` and `docs/NEON_DATABASE_SETUP.md`. The initial Netlify database health function performs only a read-only `SELECT 1` and does not create or modify data.
 
 Geofence decisions must be server-side and consider the configured circular or polygon boundary, location freshness, horizontal accuracy, site assignment, shift policy and risk evidence. A GPS point inside a boundary is not proof of identity or physical presence. Ambiguous evidence must follow a transparent pending/review policy.
 
