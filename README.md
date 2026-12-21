@@ -7,8 +7,8 @@ REGISTAFY is a multi-tenant workforce operations platform. Every authorised empl
 ## Product channels
 
 - Public website and access hub: product information, sign-in and official app distribution links.
-- `apps/web`: role-aware responsive web application foundation.
-- `apps/employee`: current employee-first PWA prototype; planned to evolve into the role-aware installable web client.
+- `apps/web`: responsive web application shell; currently shows a signed-out setup state until authentication and organisation provisioning are enabled.
+- `apps/employee`: employee PWA shell; currently shows a signed-out state until shared authentication and employee membership are enabled.
 - Android: native role-aware app for employees and organisation users; native location, secure storage and Play Integrity integrations are planned.
 - iOS: native role-aware app for employees and organisation users; native location, secure storage and App Attest evaluation are planned.
 - `supabase/migrations`: legacy Supabase-specific draft only; do not apply to Neon.
@@ -33,13 +33,13 @@ pnpm build:employee
 
 ## Current implementation status
 
-The organisation console and employee PWA are frontend previews using illustrative sample data. They are not yet connected to live authentication, tenant records, GPS, biometrics, device integrity or an attendance API. No real attendance event is submitted.
+The organisation console and employee PWA no longer display illustrative people, names, metrics, shifts or attendance records. Both currently show an honest signed-out setup state. They are not yet connected to live authentication, tenant records, GPS, biometrics, device integrity or an attendance API. No real attendance event is submitted.
 
 The PWA currently caches only the app shell. It does not queue or synchronise offline attendance. The existing Capacitor configuration is preparatory; no signed Android APK/AAB or iOS build has been produced. Native location, secure storage, Play Integrity and App Attest require implementation and physical-device testing.
 
 ## Security and geofencing
 
-The legacy migration under `supabase/migrations` was written for Supabase and depends on `auth.users`, `auth.uid()` and Supabase RLS assumptions. It is not compatible with the current Neon setup and must not be applied. The Neon-compatible schema, identity provider and server-side tenant authorisation model must be reviewed before creating application tables. The initial Netlify database health function performs only a read-only `SELECT 1` and does not create or modify data.
+The legacy migration under `supabase/migrations` was written for Supabase and must not be applied to Neon. Neon-native core schema and tenant RLS migrations are now prepared under `db/migrations`, but have not yet been applied. Neon Managed Better Auth is the selected identity direction; it is not yet enabled or wired into the app. See `docs/NEON_AUTH_AND_TENANCY.md` and `docs/NEON_DATABASE_SETUP.md`. The initial Netlify database health function performs only a read-only `SELECT 1` and does not create or modify data.
 
 Geofence decisions must be server-side and consider the configured circular or polygon boundary, location freshness, horizontal accuracy, site assignment, shift policy and risk evidence. A GPS point inside a boundary is not proof of identity or physical presence. Ambiguous evidence must follow a transparent pending/review policy.
 
