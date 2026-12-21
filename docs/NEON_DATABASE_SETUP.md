@@ -32,6 +32,7 @@ The health endpoint verifies only that the function can execute a read-only quer
 The Neon-native schema is now prepared under `db/migrations/`:
 1. `202612210002_neon_core_schema.sql` — organisations, memberships, employees, sites, shifts, assignments, append-only attendance and audit tables.
 2. `202612210003_neon_tenant_rls.sql` — tenant-scoped PostgreSQL row-level security policies and role checks.
+3. `202612210004_organization_provisioning.sql` — server-only organisation creation and current-user organisation discovery functions.
 
 These files are committed but have **not** been applied to Neon. Review and apply them in numerical order from the Neon SQL Editor. Do not run the Supabase migration.
 
@@ -50,6 +51,8 @@ GRANT INSERT, UPDATE ON app.employees, app.sites, app.shifts, app.shift_assignme
 GRANT EXECUTE ON FUNCTION app.current_auth_user_id() TO registafy_runtime;
 GRANT EXECUTE ON FUNCTION app.current_organization_id() TO registafy_runtime;
 GRANT EXECUTE ON FUNCTION app.has_organization_role(uuid, text[]) TO registafy_runtime;
+GRANT EXECUTE ON FUNCTION app.create_organization(text, text, text, text, text) TO registafy_runtime;
+GRANT EXECUTE ON FUNCTION app.list_my_organizations() TO registafy_runtime;
 ```
 
 These grants intentionally omit direct writes to organisation memberships, attendance events, attendance reviews and audit events. Those will be exposed only through reviewed server-side commands.
