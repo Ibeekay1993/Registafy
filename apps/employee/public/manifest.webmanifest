@@ -1,0 +1,17 @@
+{
+  "name": "Registafy Employee",
+  "short_name": "Registafy",
+  "description": "Your workday, made clear.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f2f5f1",
+  "theme_color": "#123b32",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

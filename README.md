@@ -2,55 +2,55 @@
 
 **Workforce Attendance & Management**
 
-Registafy is a Nigeria-first, multi-tenant workforce attendance and operations platform. The initial product wedge is trusted attendance: employee identity, authorised device, worksite evidence, shift policy, exception handling and payroll-ready records.
+REGISTAFY is a multi-tenant workforce operations platform. Every authorised employer, HR officer, supervisor, auditor and employee can use the product through the responsive web app, Android app, iOS app or installable PWA. Role and tenant permissions—not platform—control access.
 
-## Product surfaces
+## Product channels
 
-- **Employee Android app** — secure enrolment, identity proof, device binding, clock-in/out, schedules, attendance history, correction requests and notifications.
-- **Employee PWA** — accessible fallback/self-service experience with the same server-side policy enforcement and clearly disclosed offline limitations.
-- **Organisation web console** — employer onboarding, people, departments, sites, shifts, rosters, attendance, exception review, reports, payroll exports, policies and integrations.
-- **Platform control plane** — tenant provisioning, plan entitlements, platform health, abuse controls and justified, time-boxed support access.
+- Public website and access hub: product information, sign-in and official app distribution links.
+- `apps/web`: role-aware responsive web application foundation.
+- `apps/employee`: current employee-first PWA prototype; planned to evolve into the role-aware installable web client.
+- Android: native role-aware app for employees and organisation users; native location, secure storage and Play Integrity integrations are planned.
+- iOS: native role-aware app for employees and organisation users; native location, secure storage and App Attest evaluation are planned.
+- `supabase/migrations`: initial tenant-aware PostgreSQL schema and RLS policies.
+- `docs/MULTI_PLATFORM_ARCHITECTURE.md`: accepted multi-platform architecture and delivery plan.
 
-These are coordinated surfaces over one backend and one domain model, not separate products.
+## Core architecture rule
 
-## Architecture baseline
+All four access channels share one identity system, tenant model, permission model, attendance engine, geofence evaluator and audit trail. Clients collect input and platform evidence; the server validates permissions, time, device status, shift policy, location and idempotency before accepting attendance events.
 
-The product blueprint (v1.2, 20 December 2026) recommends:
+## Run locally
 
-- Web: React + TypeScript + Vite, responsive and keyboard-accessible.
-- Android: Capacitor wrapper or native Android shell around shared UI; evaluate native camera, location, secure storage and integrity needs.
-- PWA: Vite PWA service worker for app shell and bounded offline capability.
-- Backend/database: Supabase/PostgreSQL initially, with Edge Functions or dedicated API services for authoritative operations.
-- Authentication: managed auth with MFA/passkeys where supported, plus a custom server-enforced device-binding layer.
-- Biometrics: a vetted face verification and presentation-attack-detection provider; do not build a production matcher from scratch.
+Requirements: Node.js 20.19+ and pnpm 10+.
 
-Final provider choices and deployment topology must be validated before production use.
+```bash
+pnpm install
+pnpm dev
+pnpm dev:employee
+pnpm build
+pnpm build:employee
+```
 
-## Non-negotiable product invariants
+## Current implementation status
 
-1. Tenant boundaries are enforced server-side and tested across reads, writes, exports, storage and realtime.
-2. One employee has at most one active authorised device; one device has at most one active employee binding.
-3. New-device enrolment and account transfer require live identity proof and presentation-attack detection.
-4. Session/device revocation is enforced by the server on sensitive writes.
-5. Server time and server policy are authoritative for attendance.
-6. Attendance events are append-only; corrections are separate, reasoned and audited.
-7. Offline events remain **pending** until server validation; no false confirmation or silent backdating.
-8. GPS, IP, app-integrity and behavioural signals are evidence, not standalone proof of misconduct.
-9. Risk flags require explainable human review; no automatic punishment based only on a score or location failure.
-10. Biometric and location processing is purpose-limited, minimised, protected and subject to Nigerian privacy review.
+The organisation console and employee PWA are frontend previews using illustrative sample data. They are not yet connected to live authentication, tenant records, GPS, biometrics, device integrity or an attendance API. No real attendance event is submitted.
 
-## Delivery approach
+The PWA currently caches only the app shell. It does not queue or synchronise offline attendance. The existing Capacitor configuration is preparatory; no signed Android APK/AAB or iOS build has been produced. Native location, secure storage, Play Integrity and App Attest require implementation and physical-device testing.
 
-Build in controlled phases: discovery and design validation; secure attendance MVP; operations readiness; commercial release; then demand-led expansion. Start as a modular monolith rather than premature microservices.
+## Security and geofencing
 
-The first implementation milestone is a tested foundation: repository conventions, shared types/domain rules, tenant-aware data model, authentication boundaries, employee experience shell and organisation console shell. Critical attendance writes must not be implemented as direct client writes to authoritative tables.
+The initial migration establishes tenant-scoped entities, RLS policies and unique active employee/device binding constraints. Sensitive writes (attendance, device binding, reviews and audit events) intentionally have no authenticated-client write policies. They must be implemented through trusted server-side operations with validation, idempotency and audit logging.
 
-## Source of truth
+Geofence decisions must be server-side and consider the configured circular or polygon boundary, location freshness, horizontal accuracy, site assignment, shift policy and risk evidence. A GPS point inside a boundary is not proof of identity or physical presence. Ambiguous evidence must follow a transparent pending/review policy.
 
-- `docs/REGISTAFY_PRODUCT_BLUEPRINT.md` — implementation requirements distilled from the approved product blueprint.
-- `docs/PROTOTYPE_GAP_ANALYSIS.md` — what the employee click-through prototype demonstrates versus what still needs real implementation.
-- `docs/DECISIONS.md` — architecture and product decisions, with assumptions and status.
+This is a starting point, not a production security certification. It requires SQL review, automated cross-tenant and role-escalation tests, security testing, operational hardening and deployment validation before real employee data is loaded.
 
-## Current status
+## Delivery milestones
 
-Repository initialisation. No production attendance, biometric, GPS, device-integrity or backend capability should be inferred from the clickable prototype. Every production claim must be backed by implementation and tests.
+1. Redesign the responsive web/PWA experience around role-aware navigation and a shared design system.
+2. Implement authentication, tenant provisioning, membership and permission enforcement.
+3. Implement server-authoritative attendance commands, geofence evaluation, idempotency and append-only audit.
+4. Build organisation and employee workflows with shared API contracts.
+5. Deliver native Android and iOS clients with platform-specific security and location integrations.
+6. Add cross-platform automated tests, release pipelines, monitoring, backups and field validation.
+
+No production capability should be inferred from the clickable prototype or current preview screens.
