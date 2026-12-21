@@ -19,7 +19,7 @@ function getVerificationConfig() {
   const jwks = new URL(jwksUrl)
   const base = new URL(authBaseUrl)
   if (jwks.protocol !== 'https:' || base.protocol !== 'https:') return null
-  return { jwksUrl: jwks, issuer: base.origin }
+  return { jwksUrl: jwks, issuer: base.origin, audience: base.origin }
 }
 
 export default async function handler(request: Request): Promise<Response> {
@@ -39,6 +39,7 @@ export default async function handler(request: Request): Promise<Response> {
     if (!token) return json({ ok: false, error: 'Authentication required' }, 401)
     const { payload } = await jwtVerify(token, remoteKeys, {
       issuer: config.issuer,
+      audience: config.audience,
       algorithms: ['EdDSA'],
     })
     if (typeof payload.sub !== 'string' || !payload.sub) {
