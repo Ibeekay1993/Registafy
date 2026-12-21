@@ -43,21 +43,11 @@ The existing health check was tested using the connection configured in Netlify.
 Before enabling application CRUD:
 1. Create a separate Neon role named `registafy_runtime` with its own password in the Neon Console.
 2. Use its pooled connection string for the Netlify runtime `DATABASE_URL` only after the schema and grants are ready.
-3. Do not make this role an owner, superuser or migration administrator. After creating it, run the following grants in the Neon SQL Editor as the project owner:
-
-```sql
-GRANT USAGE ON SCHEMA app TO registafy_runtime;
-GRANT SELECT ON ALL TABLES IN SCHEMA app TO registafy_runtime;
-GRANT INSERT, UPDATE ON app.employees, app.sites, app.shifts, app.shift_assignments TO registafy_runtime;
-GRANT EXECUTE ON FUNCTION app.current_auth_user_id() TO registafy_runtime;
-GRANT EXECUTE ON FUNCTION app.current_organization_id() TO registafy_runtime;
-GRANT EXECUTE ON FUNCTION app.has_organization_role(uuid, text[]) TO registafy_runtime;
-GRANT EXECUTE ON FUNCTION app.create_organization(text, text, text, text, text) TO registafy_runtime;
-GRANT EXECUTE ON FUNCTION app.list_my_organizations() TO registafy_runtime;
-```
-
-These grants intentionally omit direct writes to organisation memberships, attendance events, attendance reviews and audit events. Those will be exposed only through reviewed server-side commands.
-
+3. Do not make this role an owner, superuser or migration administrator.
+4. Apply `202612210005_neon_runtime_grants.sql` as the project owner. This grants schema usage and EXECUTE only on the two reviewed SECURITY DEFINER functions. It intentionally grants no direct table or sequence privileges.
+5. Replace Netlify's `DATABASE_URL` with the pooled connection string for `registafy_runtime`. Keep the owner connection only in Neon Console for migrations.
+6. Keep `REGISTAFY_ACCESS_ENABLED=false` until migrations 002–005 are applied and the runtime-role connection is confirmed. Then enable it and redeploy.
+7. Never expose either connection string in frontend code or chat.
 
 A table owner can bypass ordinary row-level security. Therefore, merely enabling RLS while the application connects as the table owner is not sufficient.
 
