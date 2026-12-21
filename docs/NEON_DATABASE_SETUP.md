@@ -33,8 +33,9 @@ The Neon-native schema is now prepared under `db/migrations/`:
 1. `202612210002_neon_core_schema.sql` — organisations, memberships, employees, sites, shifts, assignments, append-only attendance and audit tables.
 2. `202612210003_neon_tenant_rls.sql` — tenant-scoped PostgreSQL row-level security policies and role checks.
 3. `202612210004_organization_provisioning.sql` — server-only organisation creation and current-user organisation discovery functions.
+4. `202612210005_neon_runtime_grants.sql` — least-privilege grants for the dedicated runtime role (requires that role to exist first).
 
-These files are committed but have **not** been applied to Neon. Review and apply them in numerical order from the Neon SQL Editor. Do not run the Supabase migration.
+These files are committed but have **not** been applied to Neon. Review and apply 002, 003 and 004 in order as the Neon project owner; create the runtime role; then apply 005. Do not run the Supabase migration.
 
 ## Runtime database role — required before application queries
 The existing health check was tested using the connection configured in Netlify. That connection may use the Neon project owner role. It is acceptable for the read-only connectivity check, but must not become the application runtime credential.
@@ -56,9 +57,7 @@ GRANT EXECUTE ON FUNCTION app.list_my_organizations() TO registafy_runtime;
 ```
 
 These grants intentionally omit direct writes to organisation memberships, attendance events, attendance reviews and audit events. Those will be exposed only through reviewed server-side commands.
-4. Replace Netlify's current `DATABASE_URL` with the pooled connection string for `registafy_runtime` after the schema and grants are ready. The existing owner connection was used only to prove connectivity; do not use it for application queries.
-5. Keep the owner/migration connection out of Netlify runtime variables. Use it only in the Neon SQL Editor for reviewed migrations.
-6. Ensure every backend query sets transaction-local user and organisation context from a verified identity token. The RLS policies depend on this context. Never accept either context value from the request body.
+
 
 A table owner can bypass ordinary row-level security. Therefore, merely enabling RLS while the application connects as the table owner is not sufficient.
 
@@ -91,3 +90,18 @@ Do not put either server-side value in a `VITE_` variable or frontend source. Do
 The `/api/auth/session` endpoint verifies the bearer JWT signature, issuer and EdDSA algorithm, then returns only the verified subject. It does not yet perform an organisation membership lookup or permit access to workforce data. The current frontend compares the returned subject with the signed-in Neon session user ID.
 
 The Neon Auth SDK sign-in path is implemented, but live authentication is not yet verified because the exact server verification settings have not been configured and no real test account/session has been exercised.
+
+## Portal access API — activation gate
+
+The Netlify function `netlify/functions/portal-access.mts` implements:
+- JWT signature, issuer, audience, expiry and subject verification using the configured Neon JWKS.
+- GET membership discovery through `app.list_my_organizations()` with the verified subject set transaction-locally.
+- Server-derived dashboard path mapping for owner, admin, HR manager, supervisor, auditor and employee.
+- POST organisation creation through `app.create_organization(...)`; the email is taken from verified JWT claims and requires `email_verified === true`.
+- Generic error responses; no SQL errors or secrets are returned to clients.
+
+The endpoint is intentionally disabled unless the server-only Netlify variable `REGISTAFY_ACCESS_ENABLED=true` is set. Leave it false until the schema migrations are applied, the non-owner runtime role is created and granted, and Netlify `DATABASE_URL` is replaced with that role's pooled connection. Do not enable it while the existing owner connection is configured as runtime.
+
+Route: `/api/portal-access`. GET lists only active memberships belonging to the verified identity. Optional `portal=workspace` or `portal=employee` filters which role classes may enter that portal. An optional `organizationId` must match one of the verified user's active memberships. POST creates the organisation and first owner membership atomically via the database function.
+
+Activation remains incomplete until the owner has applied the migrations and the runtime role is connected; CI success cannot prove database activation.
