@@ -92,3 +92,12 @@ body{margin:0;min-width:320px;min-height:100vh}
 .text-link{justify-content:center;width:100%;margin-top:17px}
 @media(max-width:900px){.portal-layout{grid-template-columns:1fr minmax(320px,.85fr)}}
 @media(max-width:720px){.portal-layout{grid-template-columns:1fr}.single-panel-wrap{padding:42px 0}.portal-choice{padding:14px 11px}}
+
+.membership-list{margin:18px 0 4px;padding:14px;border:1px solid #e7ece6;border-radius:12px;background:#fbfcfa}
+.membership-heading{display:block;color:#43594b;font-size:11px;margin-bottom:10px}
+.membership-item{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 0;border-top:1px solid #edf0ec}
+.membership-item>span{min-width:0}
+.membership-item b{display:block;color:#344b3e;font-size:12px}
+.membership-item small{display:block;margin-top:4px;color:#89938b;font-size:10px;text-transform:capitalize}
+.membership-item a{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;color:#28684e;font-size:10px;font-weight:700;text-decoration:none}
+.membership-empty{color:#7d887e;font-size:11px;line-height:1.65;margin:8px 0 2px}
