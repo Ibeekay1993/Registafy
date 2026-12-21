@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Activity, ArrowUpRight, Bell, CalendarDays, Check, ChevronDown, CircleHelp, Clock3, Download, LayoutDashboard, MapPin, Menu, MoreHorizontal, Search, Settings2, ShieldCheck, Users, X } from 'lucide-react'
+import { Activity, Bell, CalendarDays, Check, ChevronDown, CircleHelp, Clock3, Download, LayoutDashboard, MapPin, Menu, MoreHorizontal, Search, Settings2, ShieldCheck, Users, X } from 'lucide-react'
 
 type View = 'Overview' | 'Attendance' | 'People' | 'Sites & shifts' | 'Reports' | 'Settings'
 const nav = [
