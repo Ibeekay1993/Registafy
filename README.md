@@ -11,7 +11,8 @@ REGISTAFY is a multi-tenant workforce operations platform. Every authorised empl
 - `apps/employee`: current employee-first PWA prototype; planned to evolve into the role-aware installable web client.
 - Android: native role-aware app for employees and organisation users; native location, secure storage and Play Integrity integrations are planned.
 - iOS: native role-aware app for employees and organisation users; native location, secure storage and App Attest evaluation are planned.
-- `supabase/migrations`: initial tenant-aware PostgreSQL schema and RLS policies.
+- `supabase/migrations`: legacy Supabase-specific draft only; do not apply to Neon.
+- `docs/NEON_DATABASE_SETUP.md`: secure Netlify Function to Neon connection setup and verification status.
 - `docs/MULTI_PLATFORM_ARCHITECTURE.md`: accepted multi-platform architecture and delivery plan.
 
 ## Core architecture rule
@@ -38,7 +39,7 @@ The PWA currently caches only the app shell. It does not queue or synchronise of
 
 ## Security and geofencing
 
-The initial migration establishes tenant-scoped entities, RLS policies and unique active employee/device binding constraints. Sensitive writes (attendance, device binding, reviews and audit events) intentionally have no authenticated-client write policies. They must be implemented through trusted server-side operations with validation, idempotency and audit logging.
+The legacy migration under `supabase/migrations` was written for Supabase and depends on `auth.users`, `auth.uid()` and Supabase RLS assumptions. It is not compatible with the current Neon setup and must not be applied. The Neon-compatible schema, identity provider and server-side tenant authorisation model must be reviewed before creating application tables. The initial Netlify database health function performs only a read-only `SELECT 1` and does not create or modify data.
 
 Geofence decisions must be server-side and consider the configured circular or polygon boundary, location freshness, horizontal accuracy, site assignment, shift policy and risk evidence. A GPS point inside a boundary is not proof of identity or physical presence. Ambiguous evidence must follow a transparent pending/review policy.
 
