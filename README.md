@@ -1,14 +1,22 @@
 # REGISTAFY
 
-Workforce attendance and management for organisations and their employees.
+**Workforce Attendance & Management**
 
-## Workspace
+REGISTAFY is a multi-tenant workforce operations platform. Every authorised employer, HR officer, supervisor, auditor and employee can use the product through the responsive web app, Android app, iOS app or installable PWA. Role and tenant permissions—not platform—control access.
 
-- `apps/web`: organisation web console (Vite + React + TypeScript).
-- `apps/employee`: employee mobile-first web app/PWA foundation.
-- `apps/employee/capacitor.config.ts`: starting point for evaluating an Android wrapper.
-- `supabase/migrations`: initial tenant-aware PostgreSQL schema and row-level security policies.
-- `docs/`: product requirements, prototype gap analysis and architecture decisions.
+## Product channels
+
+- Public website and access hub: product information, sign-in and official app distribution links.
+- `apps/web`: role-aware responsive web application foundation.
+- `apps/employee`: current employee-first PWA prototype; planned to evolve into the role-aware installable web client.
+- Android: native role-aware app for employees and organisation users; native location, secure storage and Play Integrity integrations are planned.
+- iOS: native role-aware app for employees and organisation users; native location, secure storage and App Attest evaluation are planned.
+- `supabase/migrations`: initial tenant-aware PostgreSQL schema and RLS policies.
+- `docs/MULTI_PLATFORM_ARCHITECTURE.md`: accepted multi-platform architecture and delivery plan.
+
+## Core architecture rule
+
+All four access channels share one identity system, tenant model, permission model, attendance engine, geofence evaluator and audit trail. Clients collect input and platform evidence; the server validates permissions, time, device status, shift policy, location and idempotency before accepting attendance events.
 
 ## Run locally
 
@@ -16,35 +24,33 @@ Requirements: Node.js 20.19+ and pnpm 10+.
 
 ```bash
 pnpm install
-pnpm dev              # organisation console: http://localhost:5173
-pnpm dev:employee     # employee app: http://localhost:5174
+pnpm dev
+pnpm dev:employee
 pnpm build
 pnpm build:employee
 ```
 
 ## Current implementation status
 
-The organisation console and employee app are frontend previews using illustrative sample data. Search and local navigation work, but the applications are not connected to authentication, tenant records, GPS, biometrics, device integrity or an attendance API. No real attendance event is submitted.
+The organisation console and employee PWA are frontend previews using illustrative sample data. They are not yet connected to live authentication, tenant records, GPS, biometrics, device integrity or an attendance API. No real attendance event is submitted.
 
-The employee PWA has a web app manifest and basic app-shell caching. This does not implement offline attendance capture or synchronisation. Offline attendance must remain pending until server validation.
+The PWA currently caches only the app shell. It does not queue or synchronise offline attendance. The existing Capacitor configuration is preparatory; no signed Android APK/AAB or iOS build has been produced. Native location, secure storage, Play Integrity and App Attest require implementation and physical-device testing.
 
-The Capacitor configuration is a starting point only; no Android APK/AAB has been built or signed. Native camera, location, secure storage and Play Integrity require implementation and physical-device testing.
-
-## Security architecture
+## Security and geofencing
 
 The initial migration establishes tenant-scoped entities, RLS policies and unique active employee/device binding constraints. Sensitive writes (attendance, device binding, reviews and audit events) intentionally have no authenticated-client write policies. They must be implemented through trusted server-side operations with validation, idempotency and audit logging.
 
-This migration is a starting point, not a production security certification. It requires SQL review, automated cross-tenant tests, service-role isolation, operational hardening and deployment validation before real employee data is loaded.
+Geofence decisions must be server-side and consider the configured circular or polygon boundary, location freshness, horizontal accuracy, site assignment, shift policy and risk evidence. A GPS point inside a boundary is not proof of identity or physical presence. Ambiguous evidence must follow a transparent pending/review policy.
 
-## Next engineering milestones
+This is a starting point, not a production security certification. It requires SQL review, automated cross-tenant and role-escalation tests, security testing, operational hardening and deployment validation before real employee data is loaded.
 
-1. Run CI builds and correct any compile issues.
-2. Provision Supabase environments and test tenant isolation/RLS.
-3. Implement server-authoritative attendance command/API, idempotency and append-only audit.
-4. Implement authentication, invitations, membership provisioning and session revocation.
-5. Build site/shift/employee CRUD and exception-review workflows.
-6. Spike Android camera, location, secure storage and Play Integrity.
-7. Complete biometric/PAD provider due diligence before integration.
-8. Add automated unit/integration/e2e tests, deployment environments, monitoring and restore drills.
+## Delivery milestones
 
-See `docs/PRODUCT_REQUIREMENTS.md` and `docs/DECISIONS.md`.
+1. Redesign the responsive web/PWA experience around role-aware navigation and a shared design system.
+2. Implement authentication, tenant provisioning, membership and permission enforcement.
+3. Implement server-authoritative attendance commands, geofence evaluation, idempotency and append-only audit.
+4. Build organisation and employee workflows with shared API contracts.
+5. Deliver native Android and iOS clients with platform-specific security and location integrations.
+6. Add cross-platform automated tests, release pipelines, monitoring, backups and field validation.
+
+No production capability should be inferred from the clickable prototype or current preview screens.
