@@ -1,24 +1,20 @@
-import { useState } from 'react'
-import { ArrowRight, Bell, CalendarDays, Check, ChevronRight, Clock3, Fingerprint, History, MapPin, ShieldCheck, UserRound } from 'lucide-react'
-type Tab = 'Today' | 'History' | 'Profile'
+import { LockKeyhole, ShieldCheck } from 'lucide-react'
+
 export default function App() {
- const [tab,setTab]=useState<Tab>('Today')
- const [clockedIn,setClockedIn]=useState(false)
- const [showInfo,setShowInfo]=useState(false)
- return <div className="employee-app">
-  <header className="employee-header"><div className="employee-brand"><span>r.</span><b>registafy</b></div><button aria-label="Notifications" className="bell"><Bell size={19}/><i/></button></header>
-  <main className="employee-main">
-   <div className="hello"><div><span className="eyebrow">TUESDAY, 21 DECEMBER</span><h1>Your day,<br/>in good rhythm.</h1><p>Good morning, Amara.</p></div><div className="profile-orb">AO</div></div>
-   {tab==='Today'&&<>
-    <div className="site-card"><div className="site-label"><span className="live-dot"/> WORKSITE ASSIGNMENT</div><div className="site-name"><MapPin size={17}/><b>Victoria Island Office</b></div><small>14 Adeola Odeku Street, Lagos</small><button onClick={()=>setShowInfo(!showInfo)}>{showInfo?'Hide site details':'View site details'} <ChevronRight size={14}/></button>{showInfo&&<div className="site-detail">Your assigned worksite is configured by your organisation. Location checks are evaluated by the attendance service when you submit a check-in.</div>}</div>
-    <section className="clock-card"><div className="clock-heading"><div><span className="eyebrow">YOUR ATTENDANCE</span><h2>{clockedIn?'You’re on the clock':'Ready when you are'}</h2></div><span className={clockedIn?'shift-status active':'shift-status'}>{clockedIn?'PREVIEW CLOCKED IN':'NOT STARTED'}</span></div><div className="time-display">{clockedIn?'08:42':'--:--'}<small>{clockedIn?'AM':'—'}</small></div><p className="clock-caption">{clockedIn?'This is a local preview state, not a saved attendance record.':'Your scheduled shift starts at 8:30 AM.'}</p><button className="clock-button" onClick={()=>setClockedIn(!clockedIn)}><Fingerprint size={19}/>{clockedIn?'End preview shift':'Clock in'}<ArrowRight size={17}/></button><div className="clock-disclaimer">Preview interaction only · no attendance record is submitted.</div></section>
-    <div className="today-stats"><div><span><Clock3 size={15}/> SHIFT</span><b>8:30 AM – 5:00 PM</b></div><div><span><CalendarDays size={15}/> BREAK</span><b>1 hour</b></div></div>
-    <div className="section-title"><h3>Today’s checklist</h3><span>1 of 3</span></div><div className="checklist"><div className="check-row done"><span><Check size={14}/></span><div><b>Open your workday</b><small>You're all set to get started</small></div><Check size={16}/></div><div className="check-row"><span><MapPin size={14}/></span><div><b>Confirm your work location</b><small>Checked when you clock in</small></div><ChevronRight size={16}/></div><div className="check-row"><span><ShieldCheck size={14}/></span><div><b>Keep your account secure</b><small>Your registered device protects access</small></div><ChevronRight size={16}/></div></div>
-   </>}
-   {tab==='History'&&<section className="history-card"><div className="section-title"><h3>Attendance history</h3><span>Recent</span></div>{['Monday, 20 Dec','Friday, 17 Dec','Thursday, 16 Dec','Wednesday, 15 Dec'].map((d,i)=><div className="history-row" key={d}><div><b>{d}</b><small>{i===0?'8:31 AM – 5:04 PM':'8:2'+i+' AM – 5:0'+i+' PM'}</small></div><span className="history-ok">Sample</span></div>)}<p className="preview-note">Illustrative history — not connected to an employee account.</p></section>}
-   {tab==='Profile'&&<section className="history-card profile-card"><div className="profile-large">AO</div><h2>Amara Okafor</h2><p>Operations · Northstar Services</p>{[['Employee ID','NS-0248'],['Assigned site','Victoria Island'],['Registered device','Not connected'],['Account status','Preview profile']].map(([k,v])=><div className="profile-line" key={k}><span>{k}</span><b>{v}</b></div>)}<div className="privacy-note"><ShieldCheck size={17}/> Your personal attendance records are visible only to you and authorised organisation roles, subject to the organisation's policies.</div></section>}
-  </main>
-  <nav className="bottom-nav">{([{label:'Today' as Tab,icon:Clock3},{label:'History' as Tab,icon:History},{label:'Profile' as Tab,icon:UserRound}]).map(n=><button key={n.label} onClick={()=>setTab(n.label)} className={tab===n.label?'selected':''}><n.icon size={19}/><span>{n.label}</span></button>)}</nav>
-  <footer className="employee-footer">REGISTAFY <span>•</span> YOUR WORKDAY, MADE CLEAR</footer>
- </div>
+  return (
+    <div className="employee-app employee-setup">
+      <header className="employee-header">
+        <div className="employee-brand"><span>r.</span><b>registafy</b></div>
+        <div className="employee-signed-out"><LockKeyhole size={14} /> Signed out</div>
+      </header>
+      <main className="employee-main employee-setup-main">
+        <div className="employee-setup-icon"><ShieldCheck size={25} /></div>
+        <span className="eyebrow">EMPLOYEE ACCESS</span>
+        <h1>No employee account connected</h1>
+        <p>This device is not signed in to a REGISTAFY employee account. No employee profile, shift, location assignment or attendance history has been loaded.</p>
+        <div className="employee-setup-note">Employee sign-in will be enabled after the shared authentication and organisation-membership services are configured.</div>
+      </main>
+      <footer className="employee-footer">REGISTAFY <span>•</span> YOUR WORKDAY, MADE CLEAR</footer>
+    </div>
+  )
 }
