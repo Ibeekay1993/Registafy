@@ -11,6 +11,12 @@
   node_bundler = "esbuild"
 
 [[redirects]]
+  from = "/api/portal-access"
+  to = "/.netlify/functions/portal-access"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/api/auth/session"
   to = "/.netlify/functions/auth-session"
   status = 200
