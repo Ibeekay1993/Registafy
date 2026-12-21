@@ -1,0 +1,19 @@
+{
+  "name": "registafy",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@10.0.0",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @registafy/web dev",
+    "build": "pnpm --filter @registafy/web build",
+    "typecheck": "pnpm --filter @registafy/web typecheck",
+    "dev:employee": "pnpm --filter @registafy/employee dev",
+    "build:employee": "pnpm --filter @registafy/employee build"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}
