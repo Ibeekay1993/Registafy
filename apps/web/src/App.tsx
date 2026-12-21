@@ -19,6 +19,22 @@ export default function App() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [message, setMessage] = useState('')
+  const [serverVerified, setServerVerified] = useState(false)
+
+  const verifyServerIdentity = async () => {
+    if (!authClient) return false
+    const token = await authClient.getJWTToken()
+    if (!token) return false
+    const response = await fetch('/api/auth/session', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      credentials: 'omit',
+      cache: 'no-store',
+    })
+    if (!response.ok) return false
+    const result: unknown = await response.json()
+    return typeof result === 'object' && result !== null && 'authenticated' in result && result.authenticated === true
+  }
 
   useEffect(() => {
     let active = true
@@ -29,7 +45,11 @@ export default function App() {
       }
       try {
         const result = await authClient.getSession()
-        if (active) setSession((result.data?.user ? result.data : null) as AuthSession | null)
+        if (active) {
+          const nextSession = (result.data?.user ? result.data : null) as AuthSession | null
+          setSession(nextSession)
+          if (nextSession) setServerVerified(await verifyServerIdentity())
+        }
       } catch {
         if (active) setMessage('We could not check your sign-in session. Please try again.')
       } finally {
@@ -51,7 +71,9 @@ export default function App() {
         setMessage(result.error.message || 'Sign-in was unsuccessful. Check your details and try again.')
       } else {
         const current = await authClient.getSession()
-        setSession((current.data?.user ? current.data : null) as AuthSession | null)
+        const nextSession = (current.data?.user ? current.data : null) as AuthSession | null
+        setSession(nextSession)
+        setServerVerified(nextSession ? await verifyServerIdentity() : false)
         setPassword('')
         setMessage('')
       }
@@ -68,6 +90,7 @@ export default function App() {
     try {
       await authClient.signOut()
       setSession(null)
+      setServerVerified(false)
       setMessage('You have been signed out.')
     } catch {
       setMessage('Sign-out could not be completed. Please try again.')
