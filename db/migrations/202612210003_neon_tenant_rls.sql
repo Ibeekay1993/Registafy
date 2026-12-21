@@ -69,7 +69,10 @@ using (
 );
 
 drop policy if exists employees_manage_hr on app.employees;
-create policy employees_manage_hr on app.employees for all
+create policy employees_insert_hr on app.employees for insert
+with check (organization_id = app.current_organization_id()
+  and app.has_organization_role(organization_id, array['owner','admin','hr_manager']));
+create policy employees_update_hr on app.employees for update
 using (organization_id = app.current_organization_id()
   and app.has_organization_role(organization_id, array['owner','admin','hr_manager']))
 with check (organization_id = app.current_organization_id()
@@ -81,7 +84,10 @@ using (organization_id = app.current_organization_id()
   and app.has_organization_role(organization_id, array['owner','admin','hr_manager','supervisor','auditor','employee']));
 
 drop policy if exists sites_manage_hr on app.sites;
-create policy sites_manage_hr on app.sites for all
+create policy sites_insert_hr on app.sites for insert
+with check (organization_id = app.current_organization_id()
+  and app.has_organization_role(organization_id, array['owner','admin','hr_manager']));
+create policy sites_update_hr on app.sites for update
 using (organization_id = app.current_organization_id()
   and app.has_organization_role(organization_id, array['owner','admin','hr_manager']))
 with check (organization_id = app.current_organization_id()
@@ -93,7 +99,10 @@ using (organization_id = app.current_organization_id()
   and app.has_organization_role(organization_id, array['owner','admin','hr_manager','supervisor','auditor','employee']));
 
 drop policy if exists shifts_manage_hr on app.shifts;
-create policy shifts_manage_hr on app.shifts for all
+create policy shifts_insert_hr on app.shifts for insert
+with check (organization_id = app.current_organization_id()
+  and app.has_organization_role(organization_id, array['owner','admin','hr_manager']));
+create policy shifts_update_hr on app.shifts for update
 using (organization_id = app.current_organization_id()
   and app.has_organization_role(organization_id, array['owner','admin','hr_manager']))
 with check (organization_id = app.current_organization_id()
@@ -105,7 +114,10 @@ using (organization_id = app.current_organization_id()
   and app.has_organization_role(organization_id, array['owner','admin','hr_manager','supervisor','auditor','employee']));
 
 drop policy if exists assignments_manage_supervisors on app.shift_assignments;
-create policy assignments_manage_supervisors on app.shift_assignments for all
+create policy assignments_insert_supervisors on app.shift_assignments for insert
+with check (organization_id = app.current_organization_id()
+  and app.has_organization_role(organization_id, array['owner','admin','hr_manager','supervisor']));
+create policy assignments_update_supervisors on app.shift_assignments for update
 using (organization_id = app.current_organization_id()
   and app.has_organization_role(organization_id, array['owner','admin','hr_manager','supervisor']))
 with check (organization_id = app.current_organization_id()
