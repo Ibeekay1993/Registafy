@@ -101,3 +101,5 @@ body{margin:0;min-width:320px;min-height:100vh}
 .membership-item small{display:block;margin-top:4px;color:#89938b;font-size:10px;text-transform:capitalize}
 .membership-item a{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;color:#28684e;font-size:10px;font-weight:700;text-decoration:none}
 .membership-empty{color:#7d887e;font-size:11px;line-height:1.65;margin:8px 0 2px}
+
+.membership-state{color:#34745b;font-size:10px;font-weight:700}
