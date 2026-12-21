@@ -46,7 +46,7 @@ export default function App() {
         if (active) {
           const nextSession = (userResult.data?.user ? { user: userResult.data.user } : null) as AuthSession | null
           setSession(nextSession)
-          const token = result.data?.session?.token
+          const token = result.data?.session?.access_token
           if (nextSession && token) setServerVerified(await verifyServerIdentity(token, nextSession.user.id))
         }
       } catch {
@@ -72,7 +72,7 @@ export default function App() {
         const [current, userResult] = await Promise.all([authClient.getSession(), authClient.getUser()])
         const nextSession = (userResult.data?.user ? { user: userResult.data.user } : null) as AuthSession | null
         setSession(nextSession)
-        const token = current.data?.session?.token
+        const token = current.data?.session?.access_token
         setServerVerified(nextSession && token ? await verifyServerIdentity(token, nextSession.user.id) : false)
         setPassword('')
         setMessage('')
