@@ -90,6 +90,63 @@ function HomePage() {
 }
 
 function WorkspaceCreatePage() {
+  const [signedIn, setSignedIn] = useState(false)
+  const [checking, setChecking] = useState(true)
+  const [legalName, setLegalName] = useState('')
+  const [displayName, setDisplayName] = useState('')
+  const [slug, setSlug] = useState('')
+  const [timezone, setTimezone] = useState('Africa/Lagos')
+  const [submitting, setSubmitting] = useState(false)
+  const [message, setMessage] = useState('')
+  const [created, setCreated] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    const check = async () => {
+      try {
+        if (!authClient) return
+        const result = await authClient.getSession()
+        if (active) setSignedIn(Boolean(result.data?.session?.access_token))
+      } catch { if (active) setSignedIn(false) }
+      finally { if (active) setChecking(false) }
+    }
+    void check()
+    return () => { active = false }
+  }, [])
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setMessage('')
+    if (!authClient) { setMessage('Secure sign-in is not configured.'); return }
+    setSubmitting(true)
+    try {
+      const result = await authClient.getSession()
+      const token = result.data?.session?.access_token
+      if (!token) { setSignedIn(false); setMessage('Sign in before creating an organisation workspace.'); return }
+      const response = await fetch('/api/portal-access', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        credentials: 'omit',
+        body: JSON.stringify({ legalName, displayName, slug, timezone }),
+      })
+      const payload = await response.json() as { ok?: boolean; error?: string; organizationId?: string }
+      if (!response.ok || !payload.ok || !payload.organizationId) {
+        setMessage(payload.error || 'Workspace creation is not available yet. Please try again later.')
+        return
+      }
+      setCreated(true)
+      navigate(`/app/owner?organizationId=${encodeURIComponent(payload.organizationId)}`)
+    } catch { setMessage('We could not complete workspace creation. Please try again.') }
+    finally { setSubmitting(false) }
+  }
+
+  const updateDisplayName = (value: string) => {
+    setDisplayName(value)
+    if (!slug || slug === displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')) {
+      setSlug(value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48))
+    }
+  }
+
   return <main className="entry-page">
     <EntryHeader />
     <section className="single-panel-wrap">
@@ -97,13 +154,26 @@ function WorkspaceCreatePage() {
         <div className="access-panel-top"><div className="access-icon"><Building2 size={22} /></div><span className="access-eyebrow">ORGANISATION ONBOARDING</span></div>
         <div className="entry-kicker"><span /> START WITH YOUR ORGANISATION</div>
         <h1 className="onboarding-title">Create your REGISTAFY workspace.</h1>
-        <p className="access-description">Your organisation workspace will hold its people, locations, schedules and attendance records in a private tenant.</p>
+        <p className="access-description">Set up a private organisation space for your people, locations, schedules and attendance operations.</p>
         <div className="access-divider" />
-        <div className="provisioning-state"><span className="access-state-indicator" /><div><b>Workspace provisioning is not enabled yet</b><p>We are completing the organisation database provisioning and owner-membership controls. No workspace or account will be created until those controls are live.</p></div></div>
-        <div className="access-guidance"><ShieldCheck size={16} /><span>When enabled, the account creating a workspace will become its first organisation owner. That role will be assigned by the server, never selected by the browser.</span></div>
-        <button className="auth-submit auth-disabled" type="button" disabled>Workspace creation coming soon</button>
+        {checking ? <div className="auth-loading"><LoaderCircle size={18} className="spin"/> Checking your account…</div> : !signedIn ? <>
+          <div className="provisioning-state"><span className="access-state-indicator"/><div><b>Sign in to continue</b><p>Workspace creation is tied to a verified Neon account. Your account will become the first owner only after the server confirms the request.</p></div></div>
+          <a className="auth-submit auth-submit-link" href="/workspace" onClick={event => { event.preventDefault(); navigate('/workspace') }}>Sign in to create a workspace <ArrowRight size={15}/></a>
+        </> : <form className="auth-form workspace-form" onSubmit={submit}>
+          <label htmlFor="legal-name">Registered organisation name</label>
+          <input id="legal-name" required minLength={2} maxLength={200} value={legalName} onChange={event => setLegalName(event.target.value)} placeholder="Your organisation's legal name"/>
+          <label htmlFor="display-name">Workspace display name</label>
+          <input id="display-name" required minLength={2} maxLength={120} value={displayName} onChange={event => updateDisplayName(event.target.value)} placeholder="How your team knows the organisation"/>
+          <label htmlFor="workspace-slug">Workspace address</label>
+          <div className="slug-input-wrap"><input id="workspace-slug" required minLength={3} maxLength={48} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value={slug} onChange={event => setSlug(event.target.value.toLowerCase())}/><span>.registafy</span></div>
+          <label htmlFor="workspace-timezone">Organisation timezone</label>
+          <select id="workspace-timezone" value={timezone} onChange={event => setTimezone(event.target.value)}><option value="Africa/Lagos">Africa/Lagos (WAT)</option><option value="Etc/UTC">UTC</option><option value="Europe/London">Europe/London</option><option value="America/New_York">America/New_York</option></select>
+          <div className="access-guidance"><ShieldCheck size={16}/><span>The server verifies your account and assigns the initial owner membership. Workspace addresses must be unique.</span></div>
+          <button className="auth-submit" type="submit" disabled={submitting || created}>{submitting ? <><LoaderCircle size={16} className="spin"/> Creating workspace…</> : 'Create workspace securely'}</button>
+        </form>}
+        {message && <p className="auth-message" role="status">{message}</p>}
         <a className="text-link" href="/workspace" onClick={event => { event.preventDefault(); navigate('/workspace') }}>Already have a workspace? Sign in</a>
-        <div className="access-footer"><span><LockKeyhole size={13} /> Private organisation setup</span><span>REGISTAFY</span></div>
+        <div className="access-footer"><span><LockKeyhole size={13}/> Private organisation setup</span><span>REGISTAFY</span></div>
       </section>
     </section>
     <Footer />
