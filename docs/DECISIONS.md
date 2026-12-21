@@ -8,7 +8,7 @@
 | D-004 | React + TypeScript + Vite for web/PWA surfaces | Accepted baseline |
 | D-005 | Native Android and iOS clients are in product scope; implementation technology follows capability spikes | Accepted direction; implementation choice open |
 | D-006 | PWA is a first-class installable web channel for all roles, with explicit native capability limitations | Accepted |
-| D-007 | Supabase/PostgreSQL initially; server-side functions/API for critical operations | Blueprint recommendation |
+| D-007 | Dedicated Neon PostgreSQL for REGISTAFY; Netlify server-side functions/API for critical operations | Accepted implementation direction |
 | D-008 | Modular monolith before microservices | Accepted |
 | D-009 | Vetted face verification/PAD provider; no home-grown production matcher | Accepted principle; provider open |
 | D-010 | One active personal device per employee where enabled; one active employee per device | MUST where policy enabled |
@@ -18,7 +18,7 @@
 | D-014 | No payroll compliance claim before specialist validation | Accepted |
 | D-015 | Role and permission—not client platform—determine accessible workflows | Accepted |
 | D-016 | Geofence evaluation, attendance policy and authoritative timestamps are server-side across every channel | MUST |
-| D-017 | Public website, web application and native app distribution are distinct delivery surfaces connected to the same product | Accepted |
+| D-017 | Public website, web application and native app distribution are distinct delivery surfaces connected to the same product | Accepted |\n| D-018 | Neon Managed Better Auth provides identity; REGISTAFY-owned memberships and workforce roles provide tenant authorisation | Accepted direction; enablement and integration pending |
 
 ## Open decisions before production
 1. Native implementation choice after Android/iOS capability spikes for camera, location, secure storage, attestation, background behaviour and offline capture.
