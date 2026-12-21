@@ -52,6 +52,15 @@ The application must:
 
 The `app` schema migrations implement the initial membership model and RLS policies. They have not yet been applied to Neon.
 
+## Implemented client and Netlify JWT verification
+
+- The Vite app uses the current `@neon/auth` Better Auth client and reads only the public `VITE_NEON_AUTH_URL` setting.
+- The entry screen supports email/password sign-in and sign-out. It intentionally has no public sign-up flow.
+- A successful identity session is not treated as organisation access. The app displays a pending membership state until a server-side membership lookup is implemented.
+- `GET /api/auth/session` verifies a bearer JWT with `jose`, a remote JWKS and the configured issuer. It returns only the verified subject; it does not read tenant data or grant a role.
+- Netlify must be configured with the exact production branch `NEON_AUTH_JWKS_URL` and `NEON_AUTH_BASE_URL` values. These are server-only variables. The endpoint returns 503 until both are configured.
+- The current Netlify handler uses the Auth base URL origin as the issuer, consistent with Neon's Managed Auth verification example. Confirm against a real token before production use.
+
 ## Email delivery
 
 Neon's shared SMTP is suitable for initial development/testing. Configure a dedicated, branded SMTP provider before production use. Verify signup, email verification, password reset, sign-in, sign-out and session restoration before inviting employees.
