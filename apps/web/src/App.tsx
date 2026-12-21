@@ -4,6 +4,7 @@ import { authClient, authConfigurationReady } from './auth-client'
 
 type AuthSession = { user: { id: string; name?: string | null; email?: string | null } }
 type Portal = 'workspace' | 'employee'
+type Membership = { organization_id: string; display_name: string; slug: string; member_role: string; organization_status: string; dashboardPath: string }
 type Page = 'home' | 'workspace-login' | 'workspace-create' | 'employee-login'
 
 const capabilities = [
@@ -117,6 +118,8 @@ function LoginPage({ portal }: { portal: Portal }) {
   const [password, setPassword] = useState('')
   const [message, setMessage] = useState('')
   const [serverVerified, setServerVerified] = useState(false)
+  const [memberships, setMemberships] = useState<Membership[]>([])
+  const [membershipLoading, setMembershipLoading] = useState(false)
 
   const verifyServerIdentity = async (token: string, expectedSubject: string) => {
     if (!authClient || !token) return false
@@ -124,6 +127,21 @@ function LoginPage({ portal }: { portal: Portal }) {
     if (!response.ok) return false
     const result: unknown = await response.json()
     return typeof result === 'object' && result !== null && 'authenticated' in result && result.authenticated === true && 'subject' in result && result.subject === expectedSubject
+  }
+
+  const loadMemberships = async (token: string) => {
+    setMembershipLoading(true)
+    try {
+      const response = await fetch(`/api/portal-access?portal=${portal}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        credentials: 'omit',
+        cache: 'no-store',
+      })
+      if (!response.ok) { setMemberships([]); return }
+      const result = await response.json() as { memberships?: Membership[] }
+      setMemberships(Array.isArray(result.memberships) ? result.memberships : [])
+    } catch { setMemberships([]) }
+    finally { setMembershipLoading(false) }
   }
 
   useEffect(() => {
@@ -136,7 +154,11 @@ function LoginPage({ portal }: { portal: Portal }) {
         const next = userResult.data?.user ? { user: userResult.data.user } as AuthSession : null
         setSession(next)
         const token = result.data?.session?.access_token
-        if (next && token) setServerVerified(await verifyServerIdentity(token, next.user.id))
+        if (next && token) {
+          const verified = await verifyServerIdentity(token, next.user.id)
+          setServerVerified(verified)
+          if (verified) await loadMemberships(token)
+        }
       } catch {
         if (active) setMessage('We could not check your sign-in session. Please try again.')
       } finally { if (active) setLoading(false) }
@@ -157,7 +179,10 @@ function LoginPage({ portal }: { portal: Portal }) {
         const next = userResult.data?.user ? { user: userResult.data.user } as AuthSession : null
         setSession(next)
         const token = current.data?.session?.access_token
-        setServerVerified(next && token ? await verifyServerIdentity(token, next.user.id) : false)
+        const verified = next && token ? await verifyServerIdentity(token, next.user.id) : false
+        setServerVerified(verified)
+        if (verified && token) await loadMemberships(token)
+        else setMemberships([])
         setPassword('')
       }
     } catch { setMessage('We could not complete sign-in. Please try again.') }
@@ -167,7 +192,7 @@ function LoginPage({ portal }: { portal: Portal }) {
   const handleSignOut = async () => {
     if (!authClient) return
     setSubmitting(true)
-    try { await authClient.signOut(); setSession(null); setServerVerified(false); setMessage('You have been signed out.') }
+    try { await authClient.signOut(); setSession(null); setServerVerified(false); setMemberships([]); setMessage('You have been signed out.') }
     catch { setMessage('Sign-out could not be completed. Please try again.') }
     finally { setSubmitting(false) }
   }
@@ -188,7 +213,16 @@ function LoginPage({ portal }: { portal: Portal }) {
             <b>{serverVerified ? 'Identity verified by REGISTAFY' : 'Server verification is incomplete'}</b>
             <p>{serverVerified ? `Your identity is verified. ${isEmployee ? 'Employee membership' : 'Organisation membership and role'} must still be checked before a dashboard can be opened.` : 'Your session is not authorised for portal access until server verification succeeds.'}</p>
           </div></div>
-          <div className="access-guidance"><CheckCircle2 size={16} /><span>Signing in does not assign a role. REGISTAFY must confirm your active membership and permissions before showing protected information.</span></div>
+          <div className="access-guidance"><CheckCircle2 size={16} /><span>Signing in does not assign a role. REGISTAFY confirms active organisation membership before offering dashboard access.</span></div>
+          {serverVerified && <div className="membership-list">
+            <b className="membership-heading">{membershipLoading ? 'Checking your access…' : memberships.length ? 'Your authorised access' : 'No active portal membership found'}</b>
+            {memberships.map(item => <div className="membership-item" key={item.organization_id}>
+              <span><b>{item.display_name}</b><small>{item.member_role.replace('_', ' ')} · {item.organization_status}</small></span>
+              <a href={item.dashboardPath}>{item.member_role === 'employee' ? 'Employee access' : 'Open workspace'} <ArrowRight size={14} /></a>
+            </div>)}
+            {!membershipLoading && memberships.length === 0 && <p className="membership-empty">{isEmployee ? 'Ask your organisation administrator to activate your employee account.' : 'You do not yet have an active organisation membership. If you are setting up an organisation, start workspace creation.'}</p>}
+            {!isEmployee && !membershipLoading && <a className="text-link" href="/workspace/create" onClick={event => { event.preventDefault(); navigate('/workspace/create') }}>Create a workspace</a>}
+          </div>}
           <button className="auth-submit auth-secondary" type="button" onClick={handleSignOut} disabled={submitting}><LogOut size={16} /> {submitting ? 'Please wait…' : 'Sign out'}</button>
         </> : <>
           <h2 id="access-title">{isEmployee ? 'Your workday, in one place.' : 'Welcome to your workspace.'}</h2>
