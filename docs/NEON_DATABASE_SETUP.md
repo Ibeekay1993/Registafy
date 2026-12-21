@@ -27,14 +27,34 @@ If the Netlify plan does not offer variable scopes, keep the value in Netlify's 
 Use the connection string for the REGISTAFY project's `production` branch, preferably the pooled connection string (its host typically includes `-pooler`). Do not send the value in chat or commit it. If the credential is rotated again, update the Netlify variable and redeploy.
 
 ## Current implementation boundary
-The health endpoint verifies only that the function can execute a read-only query against Neon. It does not implement user authentication, tenant provisioning, application CRUD, attendance, or production authorisation. Those require a separately reviewed backend and identity design.
+The health endpoint verifies only that the function can execute a read-only query against Neon. It does not implement user authentication, tenant provisioning, application CRUD, attendance, or production authorisation.
+
+The Neon-native schema is now prepared under `db/migrations/`:
+1. `202612210002_neon_core_schema.sql` — organisations, memberships, employees, sites, shifts, assignments, append-only attendance and audit tables.
+2. `202612210003_neon_tenant_rls.sql` — tenant-scoped PostgreSQL row-level security policies and role checks.
+
+These files are committed but have **not** been applied to Neon. Review and apply them in numerical order from the Neon SQL Editor. Do not run the Supabase migration.
+
+## Runtime database role — required before application queries
+The existing health check was tested using the connection configured in Netlify. That connection may use the Neon project owner role. It is acceptable for the read-only connectivity check, but must not become the application runtime credential.
+
+Before enabling application CRUD:
+1. Create a separate Neon role named `registafy_runtime` with its own password in the Neon Console.
+2. Use its pooled connection string for the Netlify runtime `DATABASE_URL` only after the schema and grants are ready.
+3. Grant only the required schema/table privileges and EXECUTE access to the reviewed helper functions. Do not make this role an owner, superuser or migration administrator.
+4. Keep the owner/migration connection out of Netlify runtime variables. Use it only in the Neon SQL Editor for reviewed migrations.
+5. Ensure every backend query sets transaction-local user and organisation context from a verified identity token. The RLS policies depend on this context.
+
+A table owner can bypass ordinary row-level security. Therefore, merely enabling RLS while the application connects as the table owner is not sufficient.
 
 ## Migration warning
-The existing file under `supabase/migrations/` is a Supabase-oriented draft. It references Supabase's `auth.users`, `auth.uid()`, and RLS assumptions. It is **not** a Neon migration and must not be run against the Neon database. A Neon-compatible schema and authentication/tenant-authorisation design must be reviewed before creating application tables.
+The existing file under `supabase/migrations/` is a Supabase-oriented draft. It references Supabase's `auth.users`, `auth.uid()`, and Supabase-specific RLS assumptions. It is **not** a Neon migration and must not be run against the Neon database.
 
 ## Verification status
 - Neon SQL Editor read-only query: verified by the project owner.
-- Netlify function source and routing: added to the repository.
-- Netlify deployment and function runtime: pending.
-- Application-to-Neon connection: pending until `DATABASE_URL` is configured in Netlify and the deployed endpoint returns success.
-- Schema migration: not applied.
+- Netlify function source and routing: deployed.
+- Netlify-to-Neon read-only health check: verified; endpoint returned `{"ok":true,"database":"connected"}`.
+- Neon-native core schema and RLS migration files: committed, not yet applied.
+- Neon Managed Auth: selected architecture, not yet enabled/configured for REGISTAFY.
+- Application CRUD and attendance commands: not implemented.
+- Cross-tenant and role-escalation tests: not yet run.
