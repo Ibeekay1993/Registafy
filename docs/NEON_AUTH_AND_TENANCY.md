@@ -65,6 +65,39 @@ The `app` schema migrations implement the initial membership model and RLS polic
 
 Neon's shared SMTP is suitable for initial development/testing. Configure a dedicated, branded SMTP provider before production use. Verify signup, email verification, password reset, sign-in, sign-out and session restoration before inviting employees.
 
+
+## Separate portal entry points
+
+The web application now has distinct route entry points on the current Netlify origin:
+
+- `/workspace` and `/workspace/login`: organisation owner, admin, HR manager, supervisor and auditor sign-in.
+- `/workspace/create`: organisation onboarding information page. Creation remains intentionally disabled until the Neon organisation schema, provisioning function and owner-membership transaction are applied and tested.
+- `/employee` and `/employee/login`: employee sign-in entry point.
+
+The root route is an access hub linking to the organisation and employee portals. The same Neon identity provider is used by both. A portal URL is a user-experience boundary only; it does not confer a role.
+
+Future custom-domain mapping, once the domain is owned and DNS/Netlify are configured, is intended to be:
+
+- `app.<verified-domain>` → organisation portal entry.
+- `employee.<verified-domain>` → employee portal entry.
+- `<verified-domain>` → public website/access hub.
+
+The app recognises the `app.` and `employee.` hostnames as portal entry points, but those hostnames are not claimed to be configured or live by this source change. Add each exact HTTPS origin to Neon Auth trusted origins after the domains are provisioned.
+
+## Dashboard authorisation boundary
+
+The current portal screens authenticate with Neon and independently verify the bearer token at `GET /api/auth/session`. They do not yet resolve organisation memberships or roles. After identity verification, the UI explicitly states that access is pending and does not render a protected dashboard.
+
+The required next server-side capability is an access-resolution endpoint that:
+1. Verifies the JWT on the server.
+2. Queries active memberships using a non-owner runtime database role.
+3. Returns only the organisations and roles granted to that subject.
+4. Requires explicit organisation selection when there are multiple memberships.
+5. Maps the verified role to an allow-listed dashboard route.
+6. Denies access if membership is missing, suspended, ambiguous or outside the selected tenant.
+
+Never trust a role, tenant ID or dashboard path supplied by browser storage, query parameters or request JSON. The organisation creation route must remain unavailable until the Neon migrations are reviewed and applied and the owner membership is created atomically by a server-side provisioning operation.
+
 ## Current boundary
 
-Authentication is not yet enabled in the application. The website now displays a signed-out setup state and does not create a user or organisation. Do not treat the successful database health check as authentication or tenant-isolation verification.
+Neon identity sign-in and token verification are implemented in source. The web app now provides separate organisation and employee portal routes. Organisation provisioning, membership lookup, role resolution, employee activation and protected dashboard access remain unavailable until the Neon schema and least-privilege runtime role are applied and the server-side authorisation services are implemented and tested. The database health check is not evidence of tenant isolation or role authorisation.
