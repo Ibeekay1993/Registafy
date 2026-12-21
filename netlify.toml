@@ -6,6 +6,16 @@
   NODE_VERSION = "20.19.0"
   PNPM_VERSION = "10.0.0"
 
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+[[redirects]]
+  from = "/api/db-health"
+  to = "/.netlify/functions/db-health"
+  status = 200
+  force = true
+
 [[redirects]]
   from = "/*"
   to = "/index.html"
