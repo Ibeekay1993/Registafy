@@ -3,7 +3,7 @@ import { Building2, CheckCircle2, LockKeyhole, ShieldCheck, Users, Workflow, Log
 import { authClient, authConfigurationReady } from './auth-client'
 
 type AuthSession = {
-  user: { name?: string | null; email?: string | null }
+  user: { id: string; name?: string | null; email?: string | null }
 }
 
 const capabilities = [
@@ -21,7 +21,7 @@ export default function App() {
   const [message, setMessage] = useState('')
   const [serverVerified, setServerVerified] = useState(false)
 
-  const verifyServerIdentity = async () => {
+  const verifyServerIdentity = async (expectedSubject: string) => {
     if (!authClient) return false
     const token = await authClient.getJWTToken()
     if (!token) return false
@@ -33,7 +33,7 @@ export default function App() {
     })
     if (!response.ok) return false
     const result: unknown = await response.json()
-    return typeof result === 'object' && result !== null && 'authenticated' in result && result.authenticated === true
+    return typeof result === 'object' && result !== null && 'authenticated' in result && result.authenticated === true && 'subject' in result && result.subject === expectedSubject
   }
 
   useEffect(() => {
@@ -48,7 +48,7 @@ export default function App() {
         if (active) {
           const nextSession = (result.data?.user ? result.data : null) as AuthSession | null
           setSession(nextSession)
-          if (nextSession) setServerVerified(await verifyServerIdentity())
+          if (nextSession) setServerVerified(await verifyServerIdentity(nextSession.user.id))
         }
       } catch {
         if (active) setMessage('We could not check your sign-in session. Please try again.')
