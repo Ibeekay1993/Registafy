@@ -1,0 +1,1551 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 994698b..665e89e 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -14,6 +14,28 @@ jobs:
+       - uses: actions/setup-node@v4
+         with:
+           node-version: 20
+-      - run: pnpm install --no-frozen-lockfile
++      - run: pnpm install --no-frozen-lockfile   # switch to --frozen-lockfile once pnpm-lock.yaml is committed
+       - run: pnpm --filter @registafy/web build
+-      - run: pnpm --filter @registafy/employee build
+\ No newline at end of file
++      - run: pnpm --filter @registafy/employee build
++  database:
++    runs-on: ubuntu-latest
++    services:
++      postgres:
++        image: postgres:16
++        env:
++          POSTGRES_PASSWORD: postgres
++          POSTGRES_DB: registafy_test
++        ports: ['5432:5432']
++        options: >-
++          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-python@v5
++        with:
++          python-version: '3.12'
++      - run: pip install psycopg2-binary
++      - name: Apply migrations and run security tests
++        run: python tests/db/run.py
++        env:
++          REGISTAFY_TEST_DB: '1'
++          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/registafy_test
+diff --git a/README.md b/README.md
+index 5bfac06..56b34cb 100644
+--- a/README.md
++++ b/README.md
+@@ -48,6 +48,17 @@ Geofence decisions must be server-side and consider the configured circular or p
+ 
+ This is a starting point, not a production security certification. It requires SQL review, automated cross-tenant and role-escalation tests, security testing, operational hardening and deployment validation before real employee data is loaded.
+ 
++## Attendance integrity layer (new)
++
++Migrations `006` to `010` add device binding, polygon geofences, risk reason codes, a review workflow, a tamper-evident hash chain and the server-authoritative attendance command. They are covered by `tests/db/run.py` (38 checks, run in CI against PostgreSQL 16). See `docs/IMPROVEMENT_PLAN.md` for what was added and what to build next. Combined setup SQL: `db/REGISTAFY_NEON_ATTENDANCE_SETUP.sql` (run after the initial setup, before migration 010).
++
++Run the database tests locally:
++
++```
++pip install psycopg2-binary pgserver
++python tests/db/run.py
++```
++
+ ## Delivery milestones
+ 
+ 1. Redesign the responsive web/PWA experience around role-aware navigation and a shared design system.
+diff --git a/db/REGISTAFY_NEON_ATTENDANCE_SETUP.sql b/db/REGISTAFY_NEON_ATTENDANCE_SETUP.sql
+new file mode 100644
+index 0000000..26bccfd
+--- /dev/null
++++ b/db/REGISTAFY_NEON_ATTENDANCE_SETUP.sql
+@@ -0,0 +1,536 @@
++-- REGISTAFY — combined attendance-integrity setup (migrations 006 to 009)
++-- Run AFTER REGISTAFY_NEON_INITIAL_SETUP.sql, as the migration owner, in the dedicated Neon project.
++-- Adds: device binding, site policy + risk fields + review workflow, tamper-evident hash chain,
++-- and the server-authoritative attendance command. Migration 010 (runtime grants) stays separate
++-- because the registafy_runtime role must exist first.
++-- Tested by tests/db/run.py (38 checks) against PostgreSQL.
++
++-- ===== 202612210006_devices_and_binding.sql =====
++-- REGISTAFY device binding (blueprint section 5): one active device per employee,
++-- one active employee per device installation, transactional replacement.
++-- Face/liveness and integrity results MUST be verified by the server handler
++-- (provider signature, freshness, Play Integrity / App Attest) before these
++-- functions are called. The database enforces the uniqueness rules.
++
++create table if not exists app.devices (
++  id uuid primary key default gen_random_uuid(),
++  organization_id uuid not null references app.organizations(id) on delete restrict,
++  employee_id uuid not null,
++  installation_id text not null check (length(installation_id) between 16 and 200),
++  key_fingerprint text not null check (length(key_fingerprint) between 16 and 200),
++  platform text not null check (platform in ('android','ios','pwa')),
++  app_version text,
++  integrity_verdict text not null check (integrity_verdict in ('pass','weak','fail','unknown')),
++  status text not null default 'active' check (status in ('pending','active','suspended','revoked','replaced')),
++  status_reason text,
++  created_at timestamptz not null default now(),
++  activated_at timestamptz,
++  status_changed_at timestamptz not null default now(),
++  last_seen_at timestamptz,
++  foreign key (employee_id, organization_id) references app.employees(id, organization_id) on delete restrict,
++  unique (id, organization_id)
++);
++-- The two non-negotiable rules, enforced by the database so races cannot break them.
++create unique index if not exists devices_one_active_per_employee
++  on app.devices(employee_id) where status = 'active';
++create unique index if not exists devices_one_active_per_installation
++  on app.devices(installation_id) where status = 'active';
++create index if not exists devices_org_status on app.devices(organization_id, status);
++
++create table if not exists app.device_challenges (
++  id uuid primary key default gen_random_uuid(),
++  organization_id uuid not null references app.organizations(id) on delete restrict,
++  employee_id uuid not null,
++  installation_id text not null,
++  nonce text not null unique,
++  expires_at timestamptz not null,
++  used_at timestamptz,
++  created_at timestamptz not null default now(),
++  foreign key (employee_id, organization_id) references app.employees(id, organization_id) on delete restrict
++);
++
++alter table app.devices enable row level security;
++alter table app.device_challenges enable row level security;
++drop policy if exists devices_read_scoped on app.devices;
++create policy devices_read_scoped on app.devices for select
++using (organization_id = app.current_organization_id()
++  and (exists (select 1 from app.employees e where e.id = devices.employee_id
++         and e.organization_id = devices.organization_id and e.auth_user_id = app.current_auth_user_id())
++       or app.has_organization_role(organization_id, array['owner','admin','hr_manager','auditor'])));
++
++-- Resolve the caller's active employee row from verified identity (never from input).
++create or replace function app.current_employee_id(p_org uuid)
++returns uuid language sql stable security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++  select e.id from app.employees e
++  where e.organization_id = p_org and e.auth_user_id = app.current_auth_user_id()
++    and e.employment_status = 'active'
++$$;
++revoke all on function app.current_employee_id(uuid) from public;
++
++create or replace function app.request_device_challenge(p_org uuid, p_installation text)
++returns text language plpgsql security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++declare v_emp uuid; v_nonce text;
++begin
++  v_emp := app.current_employee_id(p_org);
++  if v_emp is null then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
++  if p_installation is null or length(p_installation) < 16 then
++    raise exception 'INVALID_INSTALLATION' using errcode = '22023'; end if;
++  -- throttle: at most 5 challenges per employee per 10 minutes
++  if (select count(*) from app.device_challenges
++      where employee_id = v_emp and created_at > now() - interval '10 minutes') >= 5 then
++    raise exception 'RATE_LIMITED' using errcode = '54000'; end if;
++  v_nonce := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
++  insert into app.device_challenges(organization_id, employee_id, installation_id, nonce, expires_at)
++  values (p_org, v_emp, p_installation, v_nonce, now() + interval '5 minutes');
++  return v_nonce;
++end $$;
++
++create or replace function app.bind_device(
++  p_org uuid, p_nonce text, p_installation text, p_fingerprint text, p_platform text,
++  p_app_version text, p_integrity text, p_face_ok boolean, p_liveness_ok boolean,
++  p_replace boolean default false, p_reason text default null)
++returns uuid language plpgsql security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++declare v_emp uuid; v_ch app.device_challenges; v_old app.devices; v_new uuid;
++begin
++  v_emp := app.current_employee_id(p_org);
++  if v_emp is null then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
++  perform 1 from app.employees where id = v_emp for update;   -- serialise per employee
++
++  select * into v_ch from app.device_challenges
++   where nonce = p_nonce and employee_id = v_emp and installation_id = p_installation
++   for update;
++  if not found or v_ch.used_at is not null or v_ch.expires_at < now() then
++    raise exception 'CHALLENGE_INVALID' using errcode = '28000'; end if;
++  update app.device_challenges set used_at = now() where id = v_ch.id;
++
++  if coalesce(p_face_ok,false) is not true or coalesce(p_liveness_ok,false) is not true then
++    raise exception 'FACE_PROOF_REQUIRED' using errcode = '28000'; end if;
++  if p_integrity is distinct from 'pass' then
++    raise exception 'INTEGRITY_REQUIRED' using errcode = '28000'; end if;
++  if exists (select 1 from app.devices where installation_id = p_installation
++             and status = 'active' and employee_id <> v_emp) then
++    raise exception 'DEVICE_IN_USE' using errcode = '23505'; end if;
++
++  select * into v_old from app.devices where employee_id = v_emp and status = 'active' for update;
++  if found then
++    if v_old.installation_id = p_installation then return v_old.id; end if;
++    if not p_replace then raise exception 'DEVICE_ALREADY_BOUND' using errcode = '23505'; end if;
++    if p_reason is null or length(trim(p_reason)) < 3 then
++      raise exception 'REASON_REQUIRED' using errcode = '22023'; end if;
++    update app.devices set status = 'replaced', status_reason = trim(p_reason),
++           status_changed_at = now() where id = v_old.id;
++  end if;
++
++  insert into app.devices(organization_id, employee_id, installation_id, key_fingerprint,
++                          platform, app_version, integrity_verdict, status, activated_at, last_seen_at)
++  values (p_org, v_emp, p_installation, p_fingerprint, p_platform, p_app_version,
++          p_integrity, 'active', now(), now())
++  returning id into v_new;
++
++  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, reason, metadata)
++  values (p_org, app.current_auth_user_id(),
++          case when v_old.id is null then 'device.bound' else 'device.replaced' end,
++          'device', v_new, p_reason,
++          jsonb_build_object('platform', p_platform, 'replaced_device', v_old.id));
++  return v_new;
++end $$;
++
++-- Employee signs out: server releases the binding (clearing local tokens is not enough).
++create or replace function app.release_my_device(p_org uuid, p_device uuid)
++returns void language plpgsql security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++declare v_emp uuid;
++begin
++  v_emp := app.current_employee_id(p_org);
++  update app.devices set status = 'revoked', status_reason = 'signed out',
++         status_changed_at = now()
++   where id = p_device and employee_id = v_emp and organization_id = p_org and status = 'active';
++  if not found then raise exception 'DEVICE_NOT_FOUND' using errcode = '42501'; end if;
++  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id)
++  values (p_org, app.current_auth_user_id(), 'device.released', 'device', p_device);
++end $$;
++
++-- Admin revoke (lost phone, ended employment). Reason is mandatory and audited.
++create or replace function app.revoke_device(p_org uuid, p_device uuid, p_reason text)
++returns void language plpgsql security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++begin
++  if not app.has_organization_role(p_org, array['owner','admin','hr_manager']) then
++    raise exception 'FORBIDDEN' using errcode = '42501'; end if;
++  if p_reason is null or length(trim(p_reason)) < 3 then
++    raise exception 'REASON_REQUIRED' using errcode = '22023'; end if;
++  update app.devices set status = 'revoked', status_reason = trim(p_reason), status_changed_at = now()
++   where id = p_device and organization_id = p_org and status in ('active','suspended','pending');
++  if not found then raise exception 'DEVICE_NOT_FOUND' using errcode = '42501'; end if;
++  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, reason)
++  values (p_org, app.current_auth_user_id(), 'device.revoked', 'device', p_device, trim(p_reason));
++end $$;
++
++revoke all on function app.request_device_challenge(uuid, text) from public;
++revoke all on function app.bind_device(uuid,text,text,text,text,text,text,boolean,boolean,boolean,text) from public;
++revoke all on function app.release_my_device(uuid, uuid) from public;
++revoke all on function app.revoke_device(uuid, uuid, text) from public;
++
++-- ===== 202612210007_site_policy_risk_and_early_leave.sql =====
++-- Site policy (polygon + accuracy rules), risk fields on events, review workflow,
++-- and early-leave requests. Keeps your existing append-only model: events are never
++-- updated; reviewers add linked attendance_reviews rows.
++
++alter table app.sites
++  add column if not exists geofence_polygon jsonb,
++  add column if not exists accuracy_limit_m integer not null default 50
++    check (accuracy_limit_m between 5 and 500),
++  add column if not exists location_max_age_s integer not null default 60
++    check (location_max_age_s between 10 and 600);
++alter table app.sites drop constraint if exists sites_polygon_shape;
++alter table app.sites add constraint sites_polygon_shape check (
++  geofence_polygon is null or (jsonb_typeof(geofence_polygon) = 'array'
++    and jsonb_array_length(geofence_polygon) between 3 and 200));
++
++alter table app.attendance_events
++  add column if not exists risk_tier text check (risk_tier in ('low','medium','high')),
++  add column if not exists reason_codes text[] not null default '{}',
++  add column if not exists distance_m numeric(10,1),
++  add column if not exists device_id uuid,
++  add column if not exists face_ok boolean,
++  add column if not exists liveness_ok boolean,
++  add column if not exists second_factor text check (second_factor in ('qr','nfc')),
++  add column if not exists clock_offset_s integer;
++
++create table if not exists app.early_leave_requests (
++  id uuid primary key default gen_random_uuid(),
++  organization_id uuid not null references app.organizations(id) on delete restrict,
++  employee_id uuid not null,
++  work_date date not null,
++  reason text not null check (length(trim(reason)) between 3 and 500),
++  status text not null default 'pending' check (status in ('pending','approved','declined')),
++  decided_by_user_id text,
++  decision_reason text,
++  created_at timestamptz not null default now(),
++  decided_at timestamptz,
++  foreign key (employee_id, organization_id) references app.employees(id, organization_id) on delete restrict
++);
++create index if not exists early_leave_lookup on app.early_leave_requests(employee_id, work_date, status);
++alter table app.early_leave_requests enable row level security;
++drop policy if exists early_leave_read on app.early_leave_requests;
++create policy early_leave_read on app.early_leave_requests for select
++using (organization_id = app.current_organization_id()
++  and (exists (select 1 from app.employees e where e.id = early_leave_requests.employee_id
++        and e.organization_id = early_leave_requests.organization_id
++        and e.auth_user_id = app.current_auth_user_id())
++       or app.has_organization_role(organization_id, array['owner','admin','hr_manager','supervisor','auditor'])));
++
++create or replace function app.request_early_leave(p_org uuid, p_work_date date, p_reason text)
++returns uuid language plpgsql security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++declare v_emp uuid; v_id uuid;
++begin
++  v_emp := app.current_employee_id(p_org);
++  if v_emp is null then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
++  insert into app.early_leave_requests(organization_id, employee_id, work_date, reason)
++  values (p_org, v_emp, p_work_date, p_reason) returning id into v_id;
++  return v_id;
++end $$;
++
++create or replace function app.decide_early_leave(p_org uuid, p_request uuid, p_approve boolean, p_reason text)
++returns void language plpgsql security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++declare v_req app.early_leave_requests; v_actor text := app.current_auth_user_id();
++begin
++  if not app.has_organization_role(p_org, array['owner','admin','hr_manager','supervisor']) then
++    raise exception 'FORBIDDEN' using errcode = '42501'; end if;
++  select * into v_req from app.early_leave_requests
++   where id = p_request and organization_id = p_org and status = 'pending' for update;
++  if not found then raise exception 'REQUEST_NOT_FOUND' using errcode = '42501'; end if;
++  if exists (select 1 from app.employees where id = v_req.employee_id and auth_user_id = v_actor) then
++    raise exception 'SELF_APPROVAL_FORBIDDEN' using errcode = '42501'; end if;
++  if p_reason is null or length(trim(p_reason)) < 3 then
++    raise exception 'REASON_REQUIRED' using errcode = '22023'; end if;
++  update app.early_leave_requests
++     set status = case when p_approve then 'approved' else 'declined' end,
++         decided_by_user_id = v_actor, decision_reason = trim(p_reason), decided_at = now()
++   where id = p_request;
++  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, reason)
++  values (p_org, v_actor, 'early_leave.' || case when p_approve then 'approved' else 'declined' end,
++          'early_leave_request', p_request, trim(p_reason));
++end $$;
++
++-- Reviewer decision on a flagged event. Reviewer cannot review their own event.
++create or replace function app.review_attendance_event(p_org uuid, p_event uuid, p_decision text, p_reason text)
++returns uuid language plpgsql security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++declare v_ev app.attendance_events; v_actor text := app.current_auth_user_id(); v_id uuid;
++begin
++  if not app.has_organization_role(p_org, array['owner','admin','hr_manager','supervisor']) then
++    raise exception 'FORBIDDEN' using errcode = '42501'; end if;
++  select * into v_ev from app.attendance_events where id = p_event and organization_id = p_org;
++  if not found then raise exception 'EVENT_NOT_FOUND' using errcode = '42501'; end if;
++  if v_ev.event_status <> 'review' then raise exception 'NOT_IN_REVIEW' using errcode = '55000'; end if;
++  if exists (select 1 from app.employees where id = v_ev.employee_id and auth_user_id = v_actor) then
++    raise exception 'SELF_REVIEW_FORBIDDEN' using errcode = '42501'; end if;
++  insert into app.attendance_reviews(organization_id, attendance_event_id, reviewer_user_id, decision, reason)
++  values (p_org, p_event, v_actor, p_decision, p_reason) returning id into v_id;
++  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, reason)
++  values (p_org, v_actor, 'attendance.reviewed', 'attendance_event', p_event, p_reason);
++  return v_id;
++end $$;
++
++-- Effective status = latest review decision, else the original server decision.
++create or replace view app.attendance_events_effective with (security_invoker = true) as
++select e.*, r.decision as review_decision, r.reason as review_reason, r.created_at as reviewed_at,
++       case when r.decision = 'accepted' then 'accepted'
++            when r.decision = 'rejected' then 'rejected'
++            when r.decision = 'correction_requested' then 'review'
++            else e.event_status end as effective_status
++from app.attendance_events e
++left join lateral (select decision, reason, created_at from app.attendance_reviews x
++                   where x.attendance_event_id = e.id and x.organization_id = e.organization_id
++                   order by created_at desc limit 1) r on true;
++
++revoke all on function app.request_early_leave(uuid, date, text) from public;
++revoke all on function app.decide_early_leave(uuid, uuid, boolean, text) from public;
++revoke all on function app.review_attendance_event(uuid, uuid, text, text) from public;
++
++-- ===== 202612210008_tamper_evident_chain.sql =====
++-- Tamper-evident hash chain (blueprint 6.5) on attendance events and audit events.
++-- Each row stores the hash of the previous row in the same organisation plus its own
++-- content. Changing or deleting any old row breaks verification.
++
++alter table app.attendance_events
++  add column if not exists seq bigint generated always as identity,
++  add column if not exists prev_hash text, add column if not exists hash text;
++alter table app.audit_events
++  add column if not exists seq bigint generated always as identity,
++  add column if not exists prev_hash text, add column if not exists hash text;
++
++create or replace function app.chain_hash() returns trigger
++language plpgsql set timezone = 'UTC' set search_path = app, pg_temp
++as $$
++declare v_prev text; v_key uuid := coalesce(NEW.organization_id, '00000000-0000-0000-0000-000000000000'::uuid);
++begin
++  perform pg_advisory_xact_lock(hashtextextended(TG_TABLE_NAME || v_key::text, 0));
++  execute format('select hash from app.%I where coalesce(organization_id, %L::uuid) = $1 and hash is not null order by seq desc limit 1',
++                 TG_TABLE_NAME, '00000000-0000-0000-0000-000000000000') into v_prev using v_key;
++  NEW.prev_hash := coalesce(v_prev, 'GENESIS');
++  NEW.hash := encode(sha256(convert_to(NEW.prev_hash || (to_jsonb(NEW) - 'hash' - 'prev_hash')::text, 'UTF8')), 'hex');
++  return NEW;
++end $$;
++
++drop trigger if exists attendance_events_chain on app.attendance_events;
++create trigger attendance_events_chain before insert on app.attendance_events
++  for each row execute function app.chain_hash();
++drop trigger if exists audit_events_chain on app.audit_events;
++create trigger audit_events_chain before insert on app.audit_events
++  for each row execute function app.chain_hash();
++
++create or replace function app.verify_chain(p_table text, p_org uuid)
++returns boolean language plpgsql stable set timezone = 'UTC' set search_path = app, pg_temp
++as $$
++declare r record; v_prev text := null; v_expected text; v_key uuid := coalesce(p_org, '00000000-0000-0000-0000-000000000000'::uuid);
++begin
++  if p_table not in ('attendance_events','audit_events') then raise exception 'unsupported table'; end if;
++  for r in execute format('select to_jsonb(t) as j from app.%I t where coalesce(t.organization_id, %L::uuid) = $1 and t.hash is not null order by t.seq',
++                          p_table, '00000000-0000-0000-0000-000000000000') using v_key loop
++    v_expected := encode(sha256(convert_to(
++      coalesce(v_prev, 'GENESIS') || ((r.j - 'hash' - 'prev_hash')::text), 'UTF8')), 'hex');
++    if (r.j->>'prev_hash') is distinct from coalesce(v_prev, 'GENESIS') or (r.j->>'hash') <> v_expected then
++      return false; end if;
++    v_prev := r.j->>'hash';
++  end loop;
++  return true;
++end $$;
++revoke all on function app.verify_chain(text, uuid) from public;
++
++-- ===== 202612210009_attendance_command.sql =====
++-- Server-authoritative attendance command (decisions D-011, D-012, D-013, D-016).
++-- The client sends evidence; this function decides. It never trusts client time or GPS alone.
++-- face_ok / liveness_ok / integrity_ok / second_factor MUST be set only by the server
++-- handler after verifying the provider result, Play Integrity / App Attest token and
++-- the rotating QR/NFC token. Rejected attempts are recorded too (append-only evidence).
++
++create or replace function app.haversine_m(lat1 double precision, lng1 double precision,
++                                           lat2 double precision, lng2 double precision)
++returns double precision language sql immutable parallel safe as $$
++  select 2 * 6371000 * asin(sqrt(
++    power(sin(radians(lat2 - lat1) / 2), 2) +
++    cos(radians(lat1)) * cos(radians(lat2)) * power(sin(radians(lng2 - lng1) / 2), 2)))
++$$;
++
++-- Returns (inside, boundary_distance_m). boundary_distance_m is 0 when inside, else metres to the edge.
++create or replace function app.site_presence(p_site app.sites, p_lat double precision, p_lng double precision,
++                                             out inside boolean, out boundary_m double precision)
++language plpgsql immutable as $$
++declare n int; i int; j int; xi double precision; yi double precision; xj double precision; yj double precision;
++        px double precision; py double precision; sx double precision; sy double precision; qx double precision; qy double precision;
++        dx double precision; dy double precision; t double precision; d double precision; best double precision := 1e12;
++        k double precision := 111320; kx double precision;
++begin
++  if p_site.geofence_polygon is not null then
++    n := jsonb_array_length(p_site.geofence_polygon);
++    kx := k * cos(radians(p_lat));
++    px := 0; py := 0;                       -- local metre frame centred on the point
++    inside := false; j := n - 1;
++    for i in 0 .. n - 1 loop
++      yi := ((p_site.geofence_polygon->i->>0)::double precision - p_lat) * k;
++      xi := ((p_site.geofence_polygon->i->>1)::double precision - p_lng) * kx;
++      yj := ((p_site.geofence_polygon->j->>0)::double precision - p_lat) * k;
++      xj := ((p_site.geofence_polygon->j->>1)::double precision - p_lng) * kx;
++      if ((yi > py) <> (yj > py)) and (px < (xj - xi) * (py - yi) / (yj - yi) + xi) then inside := not inside; end if;
++      sx := xj; sy := yj; qx := xi; qy := yi; dx := qx - sx; dy := qy - sy;
++      t := case when dx = 0 and dy = 0 then 0 else greatest(0, least(1, ((px - sx) * dx + (py - sy) * dy) / (dx*dx + dy*dy))) end;
++      d := sqrt(power(sx + t*dx - px, 2) + power(sy + t*dy - py, 2));
++      if d < best then best := d; end if;
++      j := i;
++    end loop;
++    boundary_m := case when inside then 0 else best end;
++  elsif p_site.latitude is not null and p_site.geofence_radius_m is not null then
++    d := app.haversine_m(p_site.latitude::double precision, p_site.longitude::double precision, p_lat, p_lng);
++    inside := d <= p_site.geofence_radius_m;
++    boundary_m := case when inside then 0 else d - p_site.geofence_radius_m end;
++  else
++    inside := null; boundary_m := null;
++  end if;
++end $$;
++
++create or replace function app.record_attendance_event(
++  p_org uuid, p_device uuid, p_event_type text, p_idempotency_key uuid,
++  p_lat numeric, p_lng numeric, p_accuracy_m numeric, p_location_captured_at timestamptz,
++  p_face_ok boolean, p_liveness_ok boolean,
++  p_second_factor text default null, p_integrity_ok boolean default true,
++  p_clock_offset_s integer default 0, p_offline boolean default false,
++  p_client_captured_at timestamptz default null, p_source text default 'android')
++returns jsonb language plpgsql security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++declare
++  v_emp app.employees; v_org app.organizations; v_dev app.devices; v_asg record; v_site app.sites;
++  v_prev app.attendance_events; v_existing app.attendance_events; v_now timestamptz := now();
++  v_inside boolean; v_edge double precision; v_today date; v_start timestamptz; v_end timestamptz;
++  rej text[] := '{}'; hi text[] := '{}'; med text[] := '{}'; info text[] := '{}';
++  v_status text; v_tier text; v_codes text[]; v_id uuid; v_dist numeric;
++begin
++  if p_event_type not in ('clock_in','clock_out','break_start','break_end') then
++    raise exception 'INVALID_EVENT_TYPE' using errcode = '22023'; end if;
++  if p_source not in ('web','pwa','android','ios','kiosk') then
++    raise exception 'INVALID_SOURCE' using errcode = '22023'; end if;
++  if p_second_factor is not null and p_second_factor not in ('qr','nfc') then
++    raise exception 'INVALID_SECOND_FACTOR' using errcode = '22023'; end if;
++
++  select * into v_emp from app.employees
++   where organization_id = p_org and auth_user_id = app.current_auth_user_id() and employment_status = 'active';
++  if not found then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
++  select * into v_org from app.organizations where id = p_org;
++  if v_org.status not in ('trial','active') then raise exception 'ORGANISATION_NOT_ACTIVE' using errcode = '42501'; end if;
++
++  perform pg_advisory_xact_lock(hashtextextended(v_emp.id::text, 7));       -- serialise per employee
++  select * into v_existing from app.attendance_events where organization_id = p_org and idempotency_key = p_idempotency_key;
++  if found then
++    if v_existing.employee_id <> v_emp.id then raise exception 'IDEMPOTENCY_CONFLICT' using errcode = '23505'; end if;
++    return jsonb_build_object('event_id', v_existing.id, 'status', v_existing.event_status,
++      'risk_tier', v_existing.risk_tier, 'reason_codes', v_existing.reason_codes, 'replayed', true);
++  end if;
++
++  -- device
++  if p_source in ('android','ios') then
++    select * into v_dev from app.devices where id = p_device and organization_id = p_org;
++    if not found or v_dev.status <> 'active' or v_dev.employee_id <> v_emp.id then
++      rej := array_append(rej, 'DEVICE_NOT_BOUND'::text); v_dev := null;
++    else update app.devices set last_seen_at = v_now where id = v_dev.id; end if;
++  else
++    med := array_append(med, 'CHANNEL_WEAK_EVIDENCE'::text);
++  end if;
++  if p_integrity_ok is not true then rej := array_append(rej, 'DEVICE_INTEGRITY_FAIL'::text); end if;
++  if p_face_ok is not true or p_liveness_ok is not true then hi := array_append(hi, 'FACE_FAILED'::text); end if;
++
++  -- shift and site (supports overnight shifts)
++  v_today := (v_now at time zone v_org.timezone)::date;
++  select a.id, a.site_id, a.work_date, sh.start_local, sh.end_local, sh.crosses_midnight into v_asg
++    from app.shift_assignments a join app.shifts sh on sh.id = a.shift_id and sh.organization_id = a.organization_id
++   where a.employee_id = v_emp.id and a.organization_id = p_org
++     and (a.work_date = v_today or (a.work_date = v_today - 1 and sh.crosses_midnight))
++   order by a.work_date desc limit 1;
++  if not found then
++    med := array_append(med, 'NO_SCHEDULED_SHIFT'::text);
++  else
++    v_start := ((v_asg.work_date + v_asg.start_local) at time zone v_org.timezone);
++    v_end := ((v_asg.work_date + case when v_asg.crosses_midnight then 1 else 0 end + v_asg.end_local) at time zone v_org.timezone);
++    select * into v_site from app.sites where id = v_asg.site_id and organization_id = p_org;
++  end if;
++
++  -- location (server decides; outside the boundary is blocked, never "approved by QR")
++  if v_site.id is not null then
++    if p_lat is null or p_lng is null or p_accuracy_m is null or p_location_captured_at is null then
++      rej := array_append(rej, 'LOC_MISSING'::text);
++    else
++      select inside, boundary_m into v_inside, v_edge from app.site_presence(v_site, p_lat::double precision, p_lng::double precision);
++      v_dist := v_edge;
++      if v_inside is null then med := array_append(med, 'SITE_HAS_NO_GEOFENCE'::text);
++      elsif not p_offline and p_location_captured_at < v_now - make_interval(secs => v_site.location_max_age_s) then
++        rej := array_append(rej, 'LOC_STALE'::text);
++      elsif not v_inside and v_edge > p_accuracy_m then rej := array_append(rej, 'LOC_OUTSIDE_FENCE'::text);
++      elsif p_accuracy_m > v_site.accuracy_limit_m or not v_inside then
++        if p_second_factor is null then rej := array_append(rej, 'LOC_LOW_ACCURACY'::text);
++        else med := array_append(med, 'LOC_LOW_ACCURACY_SECOND_FACTOR'::text); end if;
++      end if;
++    end if;
++  end if;
++
++  -- time integrity
++  if abs(coalesce(p_clock_offset_s, 0)) > 300 or
++     (not p_offline and p_client_captured_at is not null and abs(extract(epoch from (v_now - p_client_captured_at))) > 300) then
++    med := array_append(med, 'TIME_DRIFT'::text); end if;
++  if p_offline and p_client_captured_at is not null and v_now - p_client_captured_at > interval '30 minutes' then
++    info := array_append(info, 'DELAYED_SYNC'::text); end if;
++
++  -- sequence rules
++  select * into v_prev from app.attendance_events
++   where employee_id = v_emp.id and organization_id = p_org and event_status <> 'rejected'
++     and server_received_at > v_now - interval '20 hours'
++   order by seq desc limit 1;
++  if p_event_type = 'clock_in' and found and v_prev.event_type in ('clock_in','break_start','break_end') then
++    rej := array_append(rej, 'ALREADY_CLOCKED_IN'::text); end if;
++  if p_event_type = 'clock_out' and (not found or v_prev.event_type = 'clock_out') then
++    rej := array_append(rej, 'NOT_CLOCKED_IN'::text); end if;
++  if p_event_type = 'clock_out' and v_end is not null and v_now < v_end and not exists (
++       select 1 from app.early_leave_requests r where r.employee_id = v_emp.id and r.organization_id = p_org
++         and r.work_date = v_asg.work_date and r.status = 'approved') then
++    rej := array_append(rej, 'EARLY_CLOCK_OUT'::text); end if;
++
++  if array_length(rej,1) > 0 then
++    v_status := 'rejected'; v_tier := case when rej && array['DEVICE_INTEGRITY_FAIL','DEVICE_NOT_BOUND'] then 'high' else 'medium' end;
++  elsif array_length(hi,1) > 0 then v_status := 'review'; v_tier := 'high';
++  elsif array_length(med,1) > 0 then v_status := 'review'; v_tier := 'medium';
++  else v_status := 'accepted'; v_tier := 'low'; end if;
++  v_codes := rej || hi || med || info;
++
++  insert into app.attendance_events(organization_id, employee_id, site_id, shift_assignment_id, event_type, event_status, source,
++      client_captured_at, idempotency_key, latitude, longitude, accuracy_m, location_captured_at, device_reference,
++      policy_reason, created_by_user_id, risk_tier, reason_codes, distance_m, device_id, face_ok, liveness_ok,
++      second_factor, clock_offset_s)
++  values (p_org, v_emp.id, v_site.id, v_asg.id, p_event_type, v_status, p_source, p_client_captured_at, p_idempotency_key,
++      p_lat, p_lng, p_accuracy_m, p_location_captured_at, p_device::text, array_to_string(v_codes, ','),
++      app.current_auth_user_id(), v_tier, v_codes, round(v_dist, 1), v_dev.id, p_face_ok, p_liveness_ok,
++      p_second_factor, p_clock_offset_s)
++  returning id into v_id;
++
++  if v_status <> 'accepted' then
++    insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, metadata)
++    values (p_org, app.current_auth_user_id(), 'attendance.' || v_status, 'attendance_event', v_id,
++            jsonb_build_object('reason_codes', v_codes, 'risk_tier', v_tier));
++  end if;
++  return jsonb_build_object('event_id', v_id, 'status', v_status, 'risk_tier', v_tier, 'reason_codes', v_codes,
++                            'server_time', v_now, 'replayed', false);
++end $$;
++revoke all on function app.record_attendance_event(uuid,uuid,text,uuid,numeric,numeric,numeric,timestamptz,boolean,boolean,text,boolean,integer,boolean,timestamptz,text) from public;
++
+diff --git a/db/migrations/202612210006_devices_and_binding.sql b/db/migrations/202612210006_devices_and_binding.sql
+new file mode 100644
+index 0000000..63d1df5
+--- /dev/null
++++ b/db/migrations/202612210006_devices_and_binding.sql
+@@ -0,0 +1,172 @@
++-- REGISTAFY device binding (blueprint section 5): one active device per employee,
++-- one active employee per device installation, transactional replacement.
++-- Face/liveness and integrity results MUST be verified by the server handler
++-- (provider signature, freshness, Play Integrity / App Attest) before these
++-- functions are called. The database enforces the uniqueness rules.
++
++create table if not exists app.devices (
++  id uuid primary key default gen_random_uuid(),
++  organization_id uuid not null references app.organizations(id) on delete restrict,
++  employee_id uuid not null,
++  installation_id text not null check (length(installation_id) between 16 and 200),
++  key_fingerprint text not null check (length(key_fingerprint) between 16 and 200),
++  platform text not null check (platform in ('android','ios','pwa')),
++  app_version text,
++  integrity_verdict text not null check (integrity_verdict in ('pass','weak','fail','unknown')),
++  status text not null default 'active' check (status in ('pending','active','suspended','revoked','replaced')),
++  status_reason text,
++  created_at timestamptz not null default now(),
++  activated_at timestamptz,
++  status_changed_at timestamptz not null default now(),
++  last_seen_at timestamptz,
++  foreign key (employee_id, organization_id) references app.employees(id, organization_id) on delete restrict,
++  unique (id, organization_id)
++);
++-- The two non-negotiable rules, enforced by the database so races cannot break them.
++create unique index if not exists devices_one_active_per_employee
++  on app.devices(employee_id) where status = 'active';
++create unique index if not exists devices_one_active_per_installation
++  on app.devices(installation_id) where status = 'active';
++create index if not exists devices_org_status on app.devices(organization_id, status);
++
++create table if not exists app.device_challenges (
++  id uuid primary key default gen_random_uuid(),
++  organization_id uuid not null references app.organizations(id) on delete restrict,
++  employee_id uuid not null,
++  installation_id text not null,
++  nonce text not null unique,
++  expires_at timestamptz not null,
++  used_at timestamptz,
++  created_at timestamptz not null default now(),
++  foreign key (employee_id, organization_id) references app.employees(id, organization_id) on delete restrict
++);
++
++alter table app.devices enable row level security;
++alter table app.device_challenges enable row level security;
++drop policy if exists devices_read_scoped on app.devices;
++create policy devices_read_scoped on app.devices for select
++using (organization_id = app.current_organization_id()
++  and (exists (select 1 from app.employees e where e.id = devices.employee_id
++         and e.organization_id = devices.organization_id and e.auth_user_id = app.current_auth_user_id())
++       or app.has_organization_role(organization_id, array['owner','admin','hr_manager','auditor'])));
++
++-- Resolve the caller's active employee row from verified identity (never from input).
++create or replace function app.current_employee_id(p_org uuid)
++returns uuid language sql stable security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++  select e.id from app.employees e
++  where e.organization_id = p_org and e.auth_user_id = app.current_auth_user_id()
++    and e.employment_status = 'active'
++$$;
++revoke all on function app.current_employee_id(uuid) from public;
++
++create or replace function app.request_device_challenge(p_org uuid, p_installation text)
++returns text language plpgsql security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++declare v_emp uuid; v_nonce text;
++begin
++  v_emp := app.current_employee_id(p_org);
++  if v_emp is null then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
++  if p_installation is null or length(p_installation) < 16 then
++    raise exception 'INVALID_INSTALLATION' using errcode = '22023'; end if;
++  -- throttle: at most 5 challenges per employee per 10 minutes
++  if (select count(*) from app.device_challenges
++      where employee_id = v_emp and created_at > now() - interval '10 minutes') >= 5 then
++    raise exception 'RATE_LIMITED' using errcode = '54000'; end if;
++  v_nonce := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
++  insert into app.device_challenges(organization_id, employee_id, installation_id, nonce, expires_at)
++  values (p_org, v_emp, p_installation, v_nonce, now() + interval '5 minutes');
++  return v_nonce;
++end $$;
++
++create or replace function app.bind_device(
++  p_org uuid, p_nonce text, p_installation text, p_fingerprint text, p_platform text,
++  p_app_version text, p_integrity text, p_face_ok boolean, p_liveness_ok boolean,
++  p_replace boolean default false, p_reason text default null)
++returns uuid language plpgsql security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++declare v_emp uuid; v_ch app.device_challenges; v_old app.devices; v_new uuid;
++begin
++  v_emp := app.current_employee_id(p_org);
++  if v_emp is null then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
++  perform 1 from app.employees where id = v_emp for update;   -- serialise per employee
++
++  select * into v_ch from app.device_challenges
++   where nonce = p_nonce and employee_id = v_emp and installation_id = p_installation
++   for update;
++  if not found or v_ch.used_at is not null or v_ch.expires_at < now() then
++    raise exception 'CHALLENGE_INVALID' using errcode = '28000'; end if;
++  update app.device_challenges set used_at = now() where id = v_ch.id;
++
++  if coalesce(p_face_ok,false) is not true or coalesce(p_liveness_ok,false) is not true then
++    raise exception 'FACE_PROOF_REQUIRED' using errcode = '28000'; end if;
++  if p_integrity is distinct from 'pass' then
++    raise exception 'INTEGRITY_REQUIRED' using errcode = '28000'; end if;
++  if exists (select 1 from app.devices where installation_id = p_installation
++             and status = 'active' and employee_id <> v_emp) then
++    raise exception 'DEVICE_IN_USE' using errcode = '23505'; end if;
++
++  select * into v_old from app.devices where employee_id = v_emp and status = 'active' for update;
++  if found then
++    if v_old.installation_id = p_installation then return v_old.id; end if;
++    if not p_replace then raise exception 'DEVICE_ALREADY_BOUND' using errcode = '23505'; end if;
++    if p_reason is null or length(trim(p_reason)) < 3 then
++      raise exception 'REASON_REQUIRED' using errcode = '22023'; end if;
++    update app.devices set status = 'replaced', status_reason = trim(p_reason),
++           status_changed_at = now() where id = v_old.id;
++  end if;
++
++  insert into app.devices(organization_id, employee_id, installation_id, key_fingerprint,
++                          platform, app_version, integrity_verdict, status, activated_at, last_seen_at)
++  values (p_org, v_emp, p_installation, p_fingerprint, p_platform, p_app_version,
++          p_integrity, 'active', now(), now())
++  returning id into v_new;
++
++  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, reason, metadata)
++  values (p_org, app.current_auth_user_id(),
++          case when v_old.id is null then 'device.bound' else 'device.replaced' end,
++          'device', v_new, p_reason,
++          jsonb_build_object('platform', p_platform, 'replaced_device', v_old.id));
++  return v_new;
++end $$;
++
++-- Employee signs out: server releases the binding (clearing local tokens is not enough).
++create or replace function app.release_my_device(p_org uuid, p_device uuid)
++returns void language plpgsql security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++declare v_emp uuid;
++begin
++  v_emp := app.current_employee_id(p_org);
++  update app.devices set status = 'revoked', status_reason = 'signed out',
++         status_changed_at = now()
++   where id = p_device and employee_id = v_emp and organization_id = p_org and status = 'active';
++  if not found then raise exception 'DEVICE_NOT_FOUND' using errcode = '42501'; end if;
++  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id)
++  values (p_org, app.current_auth_user_id(), 'device.released', 'device', p_device);
++end $$;
++
++-- Admin revoke (lost phone, ended employment). Reason is mandatory and audited.
++create or replace function app.revoke_device(p_org uuid, p_device uuid, p_reason text)
++returns void language plpgsql security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++begin
++  if not app.has_organization_role(p_org, array['owner','admin','hr_manager']) then
++    raise exception 'FORBIDDEN' using errcode = '42501'; end if;
++  if p_reason is null or length(trim(p_reason)) < 3 then
++    raise exception 'REASON_REQUIRED' using errcode = '22023'; end if;
++  update app.devices set status = 'revoked', status_reason = trim(p_reason), status_changed_at = now()
++   where id = p_device and organization_id = p_org and status in ('active','suspended','pending');
++  if not found then raise exception 'DEVICE_NOT_FOUND' using errcode = '42501'; end if;
++  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, reason)
++  values (p_org, app.current_auth_user_id(), 'device.revoked', 'device', p_device, trim(p_reason));
++end $$;
++
++revoke all on function app.request_device_challenge(uuid, text) from public;
++revoke all on function app.bind_device(uuid,text,text,text,text,text,text,boolean,boolean,boolean,text) from public;
++revoke all on function app.release_my_device(uuid, uuid) from public;
++revoke all on function app.revoke_device(uuid, uuid, text) from public;
+diff --git a/db/migrations/202612210007_site_policy_risk_and_early_leave.sql b/db/migrations/202612210007_site_policy_risk_and_early_leave.sql
+new file mode 100644
+index 0000000..b673820
+--- /dev/null
++++ b/db/migrations/202612210007_site_policy_risk_and_early_leave.sql
+@@ -0,0 +1,121 @@
++-- Site policy (polygon + accuracy rules), risk fields on events, review workflow,
++-- and early-leave requests. Keeps your existing append-only model: events are never
++-- updated; reviewers add linked attendance_reviews rows.
++
++alter table app.sites
++  add column if not exists geofence_polygon jsonb,
++  add column if not exists accuracy_limit_m integer not null default 50
++    check (accuracy_limit_m between 5 and 500),
++  add column if not exists location_max_age_s integer not null default 60
++    check (location_max_age_s between 10 and 600);
++alter table app.sites drop constraint if exists sites_polygon_shape;
++alter table app.sites add constraint sites_polygon_shape check (
++  geofence_polygon is null or (jsonb_typeof(geofence_polygon) = 'array'
++    and jsonb_array_length(geofence_polygon) between 3 and 200));
++
++alter table app.attendance_events
++  add column if not exists risk_tier text check (risk_tier in ('low','medium','high')),
++  add column if not exists reason_codes text[] not null default '{}',
++  add column if not exists distance_m numeric(10,1),
++  add column if not exists device_id uuid,
++  add column if not exists face_ok boolean,
++  add column if not exists liveness_ok boolean,
++  add column if not exists second_factor text check (second_factor in ('qr','nfc')),
++  add column if not exists clock_offset_s integer;
++
++create table if not exists app.early_leave_requests (
++  id uuid primary key default gen_random_uuid(),
++  organization_id uuid not null references app.organizations(id) on delete restrict,
++  employee_id uuid not null,
++  work_date date not null,
++  reason text not null check (length(trim(reason)) between 3 and 500),
++  status text not null default 'pending' check (status in ('pending','approved','declined')),
++  decided_by_user_id text,
++  decision_reason text,
++  created_at timestamptz not null default now(),
++  decided_at timestamptz,
++  foreign key (employee_id, organization_id) references app.employees(id, organization_id) on delete restrict
++);
++create index if not exists early_leave_lookup on app.early_leave_requests(employee_id, work_date, status);
++alter table app.early_leave_requests enable row level security;
++drop policy if exists early_leave_read on app.early_leave_requests;
++create policy early_leave_read on app.early_leave_requests for select
++using (organization_id = app.current_organization_id()
++  and (exists (select 1 from app.employees e where e.id = early_leave_requests.employee_id
++        and e.organization_id = early_leave_requests.organization_id
++        and e.auth_user_id = app.current_auth_user_id())
++       or app.has_organization_role(organization_id, array['owner','admin','hr_manager','supervisor','auditor'])));
++
++create or replace function app.request_early_leave(p_org uuid, p_work_date date, p_reason text)
++returns uuid language plpgsql security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++declare v_emp uuid; v_id uuid;
++begin
++  v_emp := app.current_employee_id(p_org);
++  if v_emp is null then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
++  insert into app.early_leave_requests(organization_id, employee_id, work_date, reason)
++  values (p_org, v_emp, p_work_date, p_reason) returning id into v_id;
++  return v_id;
++end $$;
++
++create or replace function app.decide_early_leave(p_org uuid, p_request uuid, p_approve boolean, p_reason text)
++returns void language plpgsql security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++declare v_req app.early_leave_requests; v_actor text := app.current_auth_user_id();
++begin
++  if not app.has_organization_role(p_org, array['owner','admin','hr_manager','supervisor']) then
++    raise exception 'FORBIDDEN' using errcode = '42501'; end if;
++  select * into v_req from app.early_leave_requests
++   where id = p_request and organization_id = p_org and status = 'pending' for update;
++  if not found then raise exception 'REQUEST_NOT_FOUND' using errcode = '42501'; end if;
++  if exists (select 1 from app.employees where id = v_req.employee_id and auth_user_id = v_actor) then
++    raise exception 'SELF_APPROVAL_FORBIDDEN' using errcode = '42501'; end if;
++  if p_reason is null or length(trim(p_reason)) < 3 then
++    raise exception 'REASON_REQUIRED' using errcode = '22023'; end if;
++  update app.early_leave_requests
++     set status = case when p_approve then 'approved' else 'declined' end,
++         decided_by_user_id = v_actor, decision_reason = trim(p_reason), decided_at = now()
++   where id = p_request;
++  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, reason)
++  values (p_org, v_actor, 'early_leave.' || case when p_approve then 'approved' else 'declined' end,
++          'early_leave_request', p_request, trim(p_reason));
++end $$;
++
++-- Reviewer decision on a flagged event. Reviewer cannot review their own event.
++create or replace function app.review_attendance_event(p_org uuid, p_event uuid, p_decision text, p_reason text)
++returns uuid language plpgsql security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++declare v_ev app.attendance_events; v_actor text := app.current_auth_user_id(); v_id uuid;
++begin
++  if not app.has_organization_role(p_org, array['owner','admin','hr_manager','supervisor']) then
++    raise exception 'FORBIDDEN' using errcode = '42501'; end if;
++  select * into v_ev from app.attendance_events where id = p_event and organization_id = p_org;
++  if not found then raise exception 'EVENT_NOT_FOUND' using errcode = '42501'; end if;
++  if v_ev.event_status <> 'review' then raise exception 'NOT_IN_REVIEW' using errcode = '55000'; end if;
++  if exists (select 1 from app.employees where id = v_ev.employee_id and auth_user_id = v_actor) then
++    raise exception 'SELF_REVIEW_FORBIDDEN' using errcode = '42501'; end if;
++  insert into app.attendance_reviews(organization_id, attendance_event_id, reviewer_user_id, decision, reason)
++  values (p_org, p_event, v_actor, p_decision, p_reason) returning id into v_id;
++  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, reason)
++  values (p_org, v_actor, 'attendance.reviewed', 'attendance_event', p_event, p_reason);
++  return v_id;
++end $$;
++
++-- Effective status = latest review decision, else the original server decision.
++create or replace view app.attendance_events_effective with (security_invoker = true) as
++select e.*, r.decision as review_decision, r.reason as review_reason, r.created_at as reviewed_at,
++       case when r.decision = 'accepted' then 'accepted'
++            when r.decision = 'rejected' then 'rejected'
++            when r.decision = 'correction_requested' then 'review'
++            else e.event_status end as effective_status
++from app.attendance_events e
++left join lateral (select decision, reason, created_at from app.attendance_reviews x
++                   where x.attendance_event_id = e.id and x.organization_id = e.organization_id
++                   order by created_at desc limit 1) r on true;
++
++revoke all on function app.request_early_leave(uuid, date, text) from public;
++revoke all on function app.decide_early_leave(uuid, uuid, boolean, text) from public;
++revoke all on function app.review_attendance_event(uuid, uuid, text, text) from public;
+diff --git a/db/migrations/202612210008_tamper_evident_chain.sql b/db/migrations/202612210008_tamper_evident_chain.sql
+new file mode 100644
+index 0000000..270028e
+--- /dev/null
++++ b/db/migrations/202612210008_tamper_evident_chain.sql
+@@ -0,0 +1,48 @@
++-- Tamper-evident hash chain (blueprint 6.5) on attendance events and audit events.
++-- Each row stores the hash of the previous row in the same organisation plus its own
++-- content. Changing or deleting any old row breaks verification.
++
++alter table app.attendance_events
++  add column if not exists seq bigint generated always as identity,
++  add column if not exists prev_hash text, add column if not exists hash text;
++alter table app.audit_events
++  add column if not exists seq bigint generated always as identity,
++  add column if not exists prev_hash text, add column if not exists hash text;
++
++create or replace function app.chain_hash() returns trigger
++language plpgsql set timezone = 'UTC' set search_path = app, pg_temp
++as $$
++declare v_prev text; v_key uuid := coalesce(NEW.organization_id, '00000000-0000-0000-0000-000000000000'::uuid);
++begin
++  perform pg_advisory_xact_lock(hashtextextended(TG_TABLE_NAME || v_key::text, 0));
++  execute format('select hash from app.%I where coalesce(organization_id, %L::uuid) = $1 and hash is not null order by seq desc limit 1',
++                 TG_TABLE_NAME, '00000000-0000-0000-0000-000000000000') into v_prev using v_key;
++  NEW.prev_hash := coalesce(v_prev, 'GENESIS');
++  NEW.hash := encode(sha256(convert_to(NEW.prev_hash || (to_jsonb(NEW) - 'hash' - 'prev_hash')::text, 'UTF8')), 'hex');
++  return NEW;
++end $$;
++
++drop trigger if exists attendance_events_chain on app.attendance_events;
++create trigger attendance_events_chain before insert on app.attendance_events
++  for each row execute function app.chain_hash();
++drop trigger if exists audit_events_chain on app.audit_events;
++create trigger audit_events_chain before insert on app.audit_events
++  for each row execute function app.chain_hash();
++
++create or replace function app.verify_chain(p_table text, p_org uuid)
++returns boolean language plpgsql stable set timezone = 'UTC' set search_path = app, pg_temp
++as $$
++declare r record; v_prev text := null; v_expected text; v_key uuid := coalesce(p_org, '00000000-0000-0000-0000-000000000000'::uuid);
++begin
++  if p_table not in ('attendance_events','audit_events') then raise exception 'unsupported table'; end if;
++  for r in execute format('select to_jsonb(t) as j from app.%I t where coalesce(t.organization_id, %L::uuid) = $1 and t.hash is not null order by t.seq',
++                          p_table, '00000000-0000-0000-0000-000000000000') using v_key loop
++    v_expected := encode(sha256(convert_to(
++      coalesce(v_prev, 'GENESIS') || ((r.j - 'hash' - 'prev_hash')::text), 'UTF8')), 'hex');
++    if (r.j->>'prev_hash') is distinct from coalesce(v_prev, 'GENESIS') or (r.j->>'hash') <> v_expected then
++      return false; end if;
++    v_prev := r.j->>'hash';
++  end loop;
++  return true;
++end $$;
++revoke all on function app.verify_chain(text, uuid) from public;
+diff --git a/db/migrations/202612210009_attendance_command.sql b/db/migrations/202612210009_attendance_command.sql
+new file mode 100644
+index 0000000..bff9915
+--- /dev/null
++++ b/db/migrations/202612210009_attendance_command.sql
+@@ -0,0 +1,180 @@
++-- Server-authoritative attendance command (decisions D-011, D-012, D-013, D-016).
++-- The client sends evidence; this function decides. It never trusts client time or GPS alone.
++-- face_ok / liveness_ok / integrity_ok / second_factor MUST be set only by the server
++-- handler after verifying the provider result, Play Integrity / App Attest token and
++-- the rotating QR/NFC token. Rejected attempts are recorded too (append-only evidence).
++
++create or replace function app.haversine_m(lat1 double precision, lng1 double precision,
++                                           lat2 double precision, lng2 double precision)
++returns double precision language sql immutable parallel safe as $$
++  select 2 * 6371000 * asin(sqrt(
++    power(sin(radians(lat2 - lat1) / 2), 2) +
++    cos(radians(lat1)) * cos(radians(lat2)) * power(sin(radians(lng2 - lng1) / 2), 2)))
++$$;
++
++-- Returns (inside, boundary_distance_m). boundary_distance_m is 0 when inside, else metres to the edge.
++create or replace function app.site_presence(p_site app.sites, p_lat double precision, p_lng double precision,
++                                             out inside boolean, out boundary_m double precision)
++language plpgsql immutable as $$
++declare n int; i int; j int; xi double precision; yi double precision; xj double precision; yj double precision;
++        px double precision; py double precision; sx double precision; sy double precision; qx double precision; qy double precision;
++        dx double precision; dy double precision; t double precision; d double precision; best double precision := 1e12;
++        k double precision := 111320; kx double precision;
++begin
++  if p_site.geofence_polygon is not null then
++    n := jsonb_array_length(p_site.geofence_polygon);
++    kx := k * cos(radians(p_lat));
++    px := 0; py := 0;                       -- local metre frame centred on the point
++    inside := false; j := n - 1;
++    for i in 0 .. n - 1 loop
++      yi := ((p_site.geofence_polygon->i->>0)::double precision - p_lat) * k;
++      xi := ((p_site.geofence_polygon->i->>1)::double precision - p_lng) * kx;
++      yj := ((p_site.geofence_polygon->j->>0)::double precision - p_lat) * k;
++      xj := ((p_site.geofence_polygon->j->>1)::double precision - p_lng) * kx;
++      if ((yi > py) <> (yj > py)) and (px < (xj - xi) * (py - yi) / (yj - yi) + xi) then inside := not inside; end if;
++      sx := xj; sy := yj; qx := xi; qy := yi; dx := qx - sx; dy := qy - sy;
++      t := case when dx = 0 and dy = 0 then 0 else greatest(0, least(1, ((px - sx) * dx + (py - sy) * dy) / (dx*dx + dy*dy))) end;
++      d := sqrt(power(sx + t*dx - px, 2) + power(sy + t*dy - py, 2));
++      if d < best then best := d; end if;
++      j := i;
++    end loop;
++    boundary_m := case when inside then 0 else best end;
++  elsif p_site.latitude is not null and p_site.geofence_radius_m is not null then
++    d := app.haversine_m(p_site.latitude::double precision, p_site.longitude::double precision, p_lat, p_lng);
++    inside := d <= p_site.geofence_radius_m;
++    boundary_m := case when inside then 0 else d - p_site.geofence_radius_m end;
++  else
++    inside := null; boundary_m := null;
++  end if;
++end $$;
++
++create or replace function app.record_attendance_event(
++  p_org uuid, p_device uuid, p_event_type text, p_idempotency_key uuid,
++  p_lat numeric, p_lng numeric, p_accuracy_m numeric, p_location_captured_at timestamptz,
++  p_face_ok boolean, p_liveness_ok boolean,
++  p_second_factor text default null, p_integrity_ok boolean default true,
++  p_clock_offset_s integer default 0, p_offline boolean default false,
++  p_client_captured_at timestamptz default null, p_source text default 'android')
++returns jsonb language plpgsql security definer
++set search_path = app, pg_temp set row_security = off
++as $$
++declare
++  v_emp app.employees; v_org app.organizations; v_dev app.devices; v_asg record; v_site app.sites;
++  v_prev app.attendance_events; v_existing app.attendance_events; v_now timestamptz := now();
++  v_inside boolean; v_edge double precision; v_today date; v_start timestamptz; v_end timestamptz;
++  rej text[] := '{}'; hi text[] := '{}'; med text[] := '{}'; info text[] := '{}';
++  v_status text; v_tier text; v_codes text[]; v_id uuid; v_dist numeric;
++begin
++  if p_event_type not in ('clock_in','clock_out','break_start','break_end') then
++    raise exception 'INVALID_EVENT_TYPE' using errcode = '22023'; end if;
++  if p_source not in ('web','pwa','android','ios','kiosk') then
++    raise exception 'INVALID_SOURCE' using errcode = '22023'; end if;
++  if p_second_factor is not null and p_second_factor not in ('qr','nfc') then
++    raise exception 'INVALID_SECOND_FACTOR' using errcode = '22023'; end if;
++
++  select * into v_emp from app.employees
++   where organization_id = p_org and auth_user_id = app.current_auth_user_id() and employment_status = 'active';
++  if not found then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
++  select * into v_org from app.organizations where id = p_org;
++  if v_org.status not in ('trial','active') then raise exception 'ORGANISATION_NOT_ACTIVE' using errcode = '42501'; end if;
++
++  perform pg_advisory_xact_lock(hashtextextended(v_emp.id::text, 7));       -- serialise per employee
++  select * into v_existing from app.attendance_events where organization_id = p_org and idempotency_key = p_idempotency_key;
++  if found then
++    if v_existing.employee_id <> v_emp.id then raise exception 'IDEMPOTENCY_CONFLICT' using errcode = '23505'; end if;
++    return jsonb_build_object('event_id', v_existing.id, 'status', v_existing.event_status,
++      'risk_tier', v_existing.risk_tier, 'reason_codes', v_existing.reason_codes, 'replayed', true);
++  end if;
++
++  -- device
++  if p_source in ('android','ios') then
++    select * into v_dev from app.devices where id = p_device and organization_id = p_org;
++    if not found or v_dev.status <> 'active' or v_dev.employee_id <> v_emp.id then
++      rej := array_append(rej, 'DEVICE_NOT_BOUND'::text); v_dev := null;
++    else update app.devices set last_seen_at = v_now where id = v_dev.id; end if;
++  else
++    med := array_append(med, 'CHANNEL_WEAK_EVIDENCE'::text);
++  end if;
++  if p_integrity_ok is not true then rej := array_append(rej, 'DEVICE_INTEGRITY_FAIL'::text); end if;
++  if p_face_ok is not true or p_liveness_ok is not true then hi := array_append(hi, 'FACE_FAILED'::text); end if;
++
++  -- shift and site (supports overnight shifts)
++  v_today := (v_now at time zone v_org.timezone)::date;
++  select a.id, a.site_id, a.work_date, sh.start_local, sh.end_local, sh.crosses_midnight into v_asg
++    from app.shift_assignments a join app.shifts sh on sh.id = a.shift_id and sh.organization_id = a.organization_id
++   where a.employee_id = v_emp.id and a.organization_id = p_org
++     and (a.work_date = v_today or (a.work_date = v_today - 1 and sh.crosses_midnight))
++   order by a.work_date desc limit 1;
++  if not found then
++    med := array_append(med, 'NO_SCHEDULED_SHIFT'::text);
++  else
++    v_start := ((v_asg.work_date + v_asg.start_local) at time zone v_org.timezone);
++    v_end := ((v_asg.work_date + case when v_asg.crosses_midnight then 1 else 0 end + v_asg.end_local) at time zone v_org.timezone);
++    select * into v_site from app.sites where id = v_asg.site_id and organization_id = p_org;
++  end if;
++
++  -- location (server decides; outside the boundary is blocked, never "approved by QR")
++  if v_site.id is not null then
++    if p_lat is null or p_lng is null or p_accuracy_m is null or p_location_captured_at is null then
++      rej := array_append(rej, 'LOC_MISSING'::text);
++    else
++      select inside, boundary_m into v_inside, v_edge from app.site_presence(v_site, p_lat::double precision, p_lng::double precision);
++      v_dist := v_edge;
++      if v_inside is null then med := array_append(med, 'SITE_HAS_NO_GEOFENCE'::text);
++      elsif not p_offline and p_location_captured_at < v_now - make_interval(secs => v_site.location_max_age_s) then
++        rej := array_append(rej, 'LOC_STALE'::text);
++      elsif not v_inside and v_edge > p_accuracy_m then rej := array_append(rej, 'LOC_OUTSIDE_FENCE'::text);
++      elsif p_accuracy_m > v_site.accuracy_limit_m or not v_inside then
++        if p_second_factor is null then rej := array_append(rej, 'LOC_LOW_ACCURACY'::text);
++        else med := array_append(med, 'LOC_LOW_ACCURACY_SECOND_FACTOR'::text); end if;
++      end if;
++    end if;
++  end if;
++
++  -- time integrity
++  if abs(coalesce(p_clock_offset_s, 0)) > 300 or
++     (not p_offline and p_client_captured_at is not null and abs(extract(epoch from (v_now - p_client_captured_at))) > 300) then
++    med := array_append(med, 'TIME_DRIFT'::text); end if;
++  if p_offline and p_client_captured_at is not null and v_now - p_client_captured_at > interval '30 minutes' then
++    info := array_append(info, 'DELAYED_SYNC'::text); end if;
++
++  -- sequence rules
++  select * into v_prev from app.attendance_events
++   where employee_id = v_emp.id and organization_id = p_org and event_status <> 'rejected'
++     and server_received_at > v_now - interval '20 hours'
++   order by seq desc limit 1;
++  if p_event_type = 'clock_in' and found and v_prev.event_type in ('clock_in','break_start','break_end') then
++    rej := array_append(rej, 'ALREADY_CLOCKED_IN'::text); end if;
++  if p_event_type = 'clock_out' and (not found or v_prev.event_type = 'clock_out') then
++    rej := array_append(rej, 'NOT_CLOCKED_IN'::text); end if;
++  if p_event_type = 'clock_out' and v_end is not null and v_now < v_end and not exists (
++       select 1 from app.early_leave_requests r where r.employee_id = v_emp.id and r.organization_id = p_org
++         and r.work_date = v_asg.work_date and r.status = 'approved') then
++    rej := array_append(rej, 'EARLY_CLOCK_OUT'::text); end if;
++
++  if array_length(rej,1) > 0 then
++    v_status := 'rejected'; v_tier := case when rej && array['DEVICE_INTEGRITY_FAIL','DEVICE_NOT_BOUND'] then 'high' else 'medium' end;
++  elsif array_length(hi,1) > 0 then v_status := 'review'; v_tier := 'high';
++  elsif array_length(med,1) > 0 then v_status := 'review'; v_tier := 'medium';
++  else v_status := 'accepted'; v_tier := 'low'; end if;
++  v_codes := rej || hi || med || info;
++
++  insert into app.attendance_events(organization_id, employee_id, site_id, shift_assignment_id, event_type, event_status, source,
++      client_captured_at, idempotency_key, latitude, longitude, accuracy_m, location_captured_at, device_reference,
++      policy_reason, created_by_user_id, risk_tier, reason_codes, distance_m, device_id, face_ok, liveness_ok,
++      second_factor, clock_offset_s)
++  values (p_org, v_emp.id, v_site.id, v_asg.id, p_event_type, v_status, p_source, p_client_captured_at, p_idempotency_key,
++      p_lat, p_lng, p_accuracy_m, p_location_captured_at, p_device::text, array_to_string(v_codes, ','),
++      app.current_auth_user_id(), v_tier, v_codes, round(v_dist, 1), v_dev.id, p_face_ok, p_liveness_ok,
++      p_second_factor, p_clock_offset_s)
++  returning id into v_id;
++
++  if v_status <> 'accepted' then
++    insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, metadata)
++    values (p_org, app.current_auth_user_id(), 'attendance.' || v_status, 'attendance_event', v_id,
++            jsonb_build_object('reason_codes', v_codes, 'risk_tier', v_tier));
++  end if;
++  return jsonb_build_object('event_id', v_id, 'status', v_status, 'risk_tier', v_tier, 'reason_codes', v_codes,
++                            'server_time', v_now, 'replayed', false);
++end $$;
++revoke all on function app.record_attendance_event(uuid,uuid,text,uuid,numeric,numeric,numeric,timestamptz,boolean,boolean,text,boolean,integer,boolean,timestamptz,text) from public;
+diff --git a/db/migrations/202612210010_runtime_grants_v2.sql b/db/migrations/202612210010_runtime_grants_v2.sql
+new file mode 100644
+index 0000000..ebd37d7
+--- /dev/null
++++ b/db/migrations/202612210010_runtime_grants_v2.sql
+@@ -0,0 +1,13 @@
++-- Extra runtime grants for the functions added in migrations 6-9.
++-- Same rule as migration 5: the runtime role receives EXECUTE on commands only, never table access.
++-- Run after migration 5 (needs the registafy_runtime login role).
++grant execute on function app.request_device_challenge(uuid, text) to registafy_runtime;
++grant execute on function app.bind_device(uuid,text,text,text,text,text,text,boolean,boolean,boolean,text) to registafy_runtime;
++grant execute on function app.release_my_device(uuid, uuid) to registafy_runtime;
++grant execute on function app.revoke_device(uuid, uuid, text) to registafy_runtime;
++grant execute on function app.request_early_leave(uuid, date, text) to registafy_runtime;
++grant execute on function app.decide_early_leave(uuid, uuid, boolean, text) to registafy_runtime;
++grant execute on function app.review_attendance_event(uuid, uuid, text, text) to registafy_runtime;
++grant execute on function app.record_attendance_event(uuid,uuid,text,uuid,numeric,numeric,numeric,timestamptz,boolean,boolean,text,boolean,integer,boolean,timestamptz,text) to registafy_runtime;
++revoke all on function app.current_employee_id(uuid) from registafy_runtime;
++revoke all on function app.verify_chain(text, uuid) from registafy_runtime;
+diff --git a/docs/DECISIONS.md b/docs/DECISIONS.md
+index ae7afe6..2d0b3dd 100644
+--- a/docs/DECISIONS.md
++++ b/docs/DECISIONS.md
+@@ -18,7 +18,8 @@
+ | D-014 | No payroll compliance claim before specialist validation | Accepted |
+ | D-015 | Role and permission—not client platform—determine accessible workflows | Accepted |
+ | D-016 | Geofence evaluation, attendance policy and authoritative timestamps are server-side across every channel | MUST |
+-| D-017 | Public website, web application and native app distribution are distinct delivery surfaces connected to the same product | Accepted |\n| D-018 | Neon Managed Better Auth provides identity; REGISTAFY-owned memberships and workforce roles provide tenant authorisation | Accepted direction; enablement and integration pending |
++| D-017 | Public website, web application and native app distribution are distinct delivery surfaces connected to the same product | Accepted |
++| D-018 | Neon Managed Better Auth provides identity; REGISTAFY-owned memberships and workforce roles provide tenant authorisation | Accepted direction; enablement and integration pending |
+ 
+ ## Open decisions before production
+ 1. Native implementation choice after Android/iOS capability spikes for camera, location, secure storage, attestation, background behaviour and offline capture.
+diff --git a/docs/IMPROVEMENT_PLAN.md b/docs/IMPROVEMENT_PLAN.md
+new file mode 100644
+index 0000000..2bc5b95
+--- /dev/null
++++ b/docs/IMPROVEMENT_PLAN.md
+@@ -0,0 +1,41 @@
++# Improvement plan (review of the repo against the blueprint)
++
++## What is already strong
++- Tenant-safe design: composite foreign keys carry `organization_id`, RLS is on, and the runtime role has **no table access**, only `EXECUTE` on server commands.
++- Honest status in the README, feature flags that fail closed, and append-only attendance/audit tables.
++- Decisions D-009 to D-016 match the blueprint, including server-side geofencing and pending offline events.
++
++## Added in this change set
++| Area | What was added | Where |
++|---|---|---|
++| Device binding | One active phone per employee, one active employee per phone, single-use challenges, atomic replacement, admin revoke, sign-out release | migration 006 |
++| Site policy | Polygon geofences, per-site accuracy limit and location age, risk tier + reason codes on events | migration 007 |
++| Review workflow | Reviewer decisions with mandatory reason, no self-review, effective-status view, early-leave requests | migration 007 |
++| Tamper evidence | Hash chain on attendance and audit events plus `verify_chain` | migration 008 |
++| Attendance command | `app.record_attendance_event`: outside the site is rejected, weak GPS needs QR/NFC and goes to review, face/integrity failures are held or rejected, clock drift flagged, idempotent, no early clock-out without approval | migration 009 |
++| API | `attendance-event` function that never accepts face/integrity/QR results from the client; a fail-closed evidence verifier | `netlify/` |
++| Tests + CI | 38 database checks (isolation, races, rules, tampering) and a Postgres job in CI | `tests/db`, `.github/workflows/ci.yml` |
++
++## Do next, in this order
++**Before any real data**
++1. Commit `pnpm-lock.yaml` and switch CI to `--frozen-lockfile`. Add `@types/node` and a typecheck for `netlify/` and `apps/employee`.
++2. Add abuse limits to the functions (org creation, sign-in-adjacent calls). Challenges are already throttled in the database.
++3. Reserve workspace slugs (`admin`, `api`, `app`, `www`, `workspace`, `employee`, `login`, `support`) and add an organisation activation step. Organisations stay `pending` forever today, and the attendance command requires `trial` or `active`.
++4. Scope supervisors to a site or team. Today any supervisor can read every employee and event in the organisation.
++5. Decide whether a `payroll` role is needed (the blueprint has one).
++6. Delete `supabase/migrations/` to remove any chance of applying it by mistake.
++
++**Then build**
++7. Employee invitation and activation (create employee, link `auth_user_id`, accept invite). No function creates employees yet.
++8. Pick the face/PAD provider (D-009) and replace `failClosedVerifier`. Verify Play Integrity tokens server-side.
++9. Rotating site QR tokens (HMAC of a 30-second window per site).
++10. Device-bind HTTP endpoints once the provider exists (`request_device_challenge`, `bind_device`).
++11. Android app: capture a clock offset using monotonic time (`elapsedRealtime`) so changed phone clocks are detected, and sign offline events with the device key.
++12. Port the prototype screens to React in `apps/web` and `apps/employee`, using the design tokens from the blueprint.
++13. Reports, payroll period lock and signed exports.
++
++## Rules that must stay true
++- Clients send evidence; the database decides.
++- Outside the geofence is blocked. A QR code never overrides a clearly-outside location.
++- Flags prompt review, not punishment. Every review needs a reason.
++- Offline events stay pending until the server validates them.
+diff --git a/netlify/functions/attendance-event.mts b/netlify/functions/attendance-event.mts
+new file mode 100644
+index 0000000..89d4ec0
+--- /dev/null
++++ b/netlify/functions/attendance-event.mts
+@@ -0,0 +1,68 @@
++import { neon } from '@neondatabase/serverless'
++import { getConfig, json, verifyIdentity, type VerifiedIdentity } from '../lib/auth.mts'
++import { getVerifier } from '../lib/evidence.mts'
++
++const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
++const EVENT_TYPES = ['clock_in', 'clock_out', 'break_start', 'break_end']
++const SOURCES = ['web', 'pwa', 'android', 'ios']
++
++const num = (v: unknown, min: number, max: number) =>
++  typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max ? v : null
++const iso = (v: unknown) => {
++  if (typeof v !== 'string') return null
++  const t = Date.parse(v)
++  return Number.isFinite(t) ? new Date(t).toISOString() : null
++}
++
++export default async function handler(request: Request): Promise<Response> {
++  if (request.method !== 'POST') return json({ ok: false, error: 'Method not allowed' }, 405)
++  if (process.env.REGISTAFY_ATTENDANCE_ENABLED !== 'true') return json({ ok: false, error: 'Attendance service is not activated.' }, 503)
++  const config = getConfig()
++  if (!config) return json({ ok: false, error: 'Service is not configured' }, 503)
++
++  let identity: VerifiedIdentity | null
++  try { identity = await verifyIdentity(request, config) } catch { return json({ ok: false, error: 'Invalid or expired session' }, 401) }
++  if (!identity) return json({ ok: false, error: 'Authentication required' }, 401)
++
++  if (!request.headers.get('content-type')?.toLowerCase().includes('application/json')) return json({ ok: false, error: 'Content-Type must be application/json' }, 415)
++  let body: Record<string, unknown>
++  try { body = (await request.json()) as Record<string, unknown> } catch { return json({ ok: false, error: 'Invalid request body' }, 400) }
++  if (!body || typeof body !== 'object') return json({ ok: false, error: 'Invalid request body' }, 400)
++
++  const organizationId = String(body.organizationId ?? '')
++  const deviceId = body.deviceId == null ? null : String(body.deviceId)
++  const idempotencyKey = String(body.idempotencyKey ?? '')
++  const eventType = String(body.eventType ?? '')
++  const source = String(body.source ?? '')
++  const lat = num(body.latitude, -90, 90), lng = num(body.longitude, -180, 180), acc = num(body.accuracyM, 0, 100000)
++  const locAt = iso(body.locationCapturedAt), clientAt = iso(body.clientCapturedAt)
++  const offset = num(body.clockOffsetS, -604800, 604800) ?? 0
++  if (!UUID.test(organizationId) || !UUID.test(idempotencyKey) || (deviceId !== null && !UUID.test(deviceId))
++      || !EVENT_TYPES.includes(eventType) || !SOURCES.includes(source)) {
++    return json({ ok: false, error: 'Check the attendance request fields.' }, 400)
++  }
++
++  // Face, liveness, integrity and QR/NFC are verified here, never read from the body.
++  const evidence = await getVerifier().verify({ organizationId, deviceId, tokens: (body.evidence as Record<string, unknown>) ?? {} })
++
++  try {
++    const sql = neon(config.databaseUrl)
++    const result = await sql.transaction([
++      sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
++      sql`select app.record_attendance_event(
++            ${organizationId}::uuid, ${deviceId}::uuid, ${eventType}, ${idempotencyKey}::uuid,
++            ${lat}::numeric, ${lng}::numeric, ${acc}::numeric, ${locAt}::timestamptz,
++            ${evidence.faceOk}, ${evidence.livenessOk}, ${evidence.secondFactor}, ${evidence.integrityOk},
++            ${offset}::integer, ${body.offline === true}, ${clientAt}::timestamptz, ${source}) as result`,
++    ])
++    const out = (result[1] as Array<{ result: Record<string, unknown> }>)[0]?.result
++    if (!out) return json({ ok: false, error: 'The attendance request could not be confirmed.' }, 503)
++    return json({ ok: true, ...out }, out.replayed ? 200 : 201)
++  } catch (error) {
++    const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : ''
++    if (code === '42501') return json({ ok: false, error: 'You do not have access to record attendance here.' }, 403)
++    if (code === '22023') return json({ ok: false, error: 'Check the attendance request fields.' }, 400)
++    if (code === '23505') return json({ ok: false, error: 'This request conflicts with an earlier one.' }, 409)
++    return json({ ok: false, error: 'The attendance request could not be completed.' }, 503)
++  }
++}
+diff --git a/netlify/lib/auth.mts b/netlify/lib/auth.mts
+new file mode 100644
+index 0000000..1b78db3
+--- /dev/null
++++ b/netlify/lib/auth.mts
+@@ -0,0 +1,55 @@
++// Shared helpers for Netlify functions: strict JSON responses and Neon Auth JWT verification.
++import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose'
++
++export type VerifiedIdentity = { subject: string; email: string; emailVerified: boolean }
++
++export const json = (body: Record<string, unknown>, status = 200) =>
++  new Response(JSON.stringify(body), {
++    status,
++    headers: {
++      'content-type': 'application/json; charset=utf-8',
++      'cache-control': 'no-store, max-age=0',
++      'x-content-type-options': 'nosniff',
++      vary: 'Authorization',
++    },
++  })
++
++let remoteKeys: ReturnType<typeof createRemoteJWKSet> | null = null
++
++export function getConfig() {
++  const databaseUrl = process.env.DATABASE_URL
++  const jwksUrl = process.env.NEON_AUTH_JWKS_URL
++  const authBaseUrl = process.env.NEON_AUTH_BASE_URL
++  if (!databaseUrl || !jwksUrl || !authBaseUrl) return null
++  try {
++    const jwks = new URL(jwksUrl)
++    const base = new URL(authBaseUrl)
++    if (jwks.protocol !== 'https:' || base.protocol !== 'https:') return null
++    return { databaseUrl, jwksUrl: jwks, issuer: base.origin, audience: base.origin }
++  } catch {
++    return null
++  }
++}
++
++export async function verifyIdentity(
++  request: Request,
++  config: NonNullable<ReturnType<typeof getConfig>>,
++): Promise<VerifiedIdentity | null> {
++  const authorization = request.headers.get('authorization')
++  if (!authorization?.toLowerCase().startsWith('bearer ')) return null
++  const token = authorization.slice(7).trim()
++  if (!token) return null
++  remoteKeys ??= createRemoteJWKSet(config.jwksUrl)
++  const { payload } = await jwtVerify(token, remoteKeys, {
++    issuer: config.issuer,
++    audience: config.audience,
++    algorithms: ['EdDSA'],
++  })
++  if (typeof payload.sub !== 'string' || !payload.sub) return null
++  const claims = payload as JWTPayload & { email?: unknown; email_verified?: unknown }
++  return {
++    subject: payload.sub,
++    email: typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '',
++    emailVerified: claims.email_verified === true,
++  }
++}
+diff --git a/netlify/lib/evidence.mts b/netlify/lib/evidence.mts
+new file mode 100644
+index 0000000..c5cec24
+--- /dev/null
++++ b/netlify/lib/evidence.mts
+@@ -0,0 +1,29 @@
++// Evidence verification boundary. The database trusts these values, so they must come from
++// SERVER-SIDE verification only, never from the request body:
++//   - face match + liveness (PAD) result from the chosen provider, signature checked
++//   - app/device integrity (Google Play Integrity / Apple App Attest) checked with Google/Apple
++//   - rotating QR / NFC token checked against the site's current token
++// Until a provider is wired in, the default verifier FAILS CLOSED: every check reports false, so
++// native events are held or rejected and nothing is silently accepted.
++
++export type Evidence = {
++  faceOk: boolean
++  livenessOk: boolean
++  integrityOk: boolean
++  secondFactor: 'qr' | 'nfc' | null
++}
++
++export interface EvidenceVerifier {
++  verify(input: { organizationId: string; deviceId: string | null; tokens: Record<string, unknown> }): Promise<Evidence>
++}
++
++export const failClosedVerifier: EvidenceVerifier = {
++  async verify() {
++    return { faceOk: false, livenessOk: false, integrityOk: false, secondFactor: null }
++  },
++}
++
++export function getVerifier(): EvidenceVerifier {
++  // Replace with the real provider adapter once D-009 (face/PAD provider) is decided.
++  return failClosedVerifier
++}
+diff --git a/tests/db/run.py b/tests/db/run.py
+new file mode 100644
+index 0000000..a33b0f0
+--- /dev/null
++++ b/tests/db/run.py
+@@ -0,0 +1,150 @@
++"""Database tests for REGISTAFY. Applies every migration to a throwaway Postgres and checks
++the security rules. Usage:
++  REGISTAFY_TEST_DB=1 DATABASE_URL=postgresql://user:pass@localhost/registafy_test python tests/db/run.py
++  python tests/db/run.py            # no DATABASE_URL: starts an embedded Postgres (pip install pgserver)
++Refuses to run against any database whose name does not contain 'test'."""
++import glob, os, sys, threading, uuid, tempfile
++import psycopg2, psycopg2.extras
++
++url = os.environ.get('DATABASE_URL')
++if not url:
++    import pgserver
++    srv = pgserver.get_server(tempfile.mkdtemp()); url = srv.get_uri()
++else:
++    if os.environ.get('REGISTAFY_TEST_DB') != '1' or 'test' not in url.rsplit('/', 1)[-1]:
++        sys.exit('Refusing to run: set REGISTAFY_TEST_DB=1 and use a database with "test" in its name.')
++
++def conn():
++    c = psycopg2.connect(url); c.autocommit = True; return c
++su = conn(); cur = su.cursor()
++cur.execute("drop schema if exists app cascade")
++for role in ('registafy_runtime', 'registafy_probe'):
++    cur.execute(f"do $$ begin if not exists (select from pg_roles where rolname='{role}') then create role {role} nologin; end if; end $$")
++root = os.path.join(os.path.dirname(__file__), '..', '..', 'db', 'migrations')
++for f in sorted(glob.glob(os.path.join(root, '*.sql'))):
++    cur.execute(open(f, encoding='utf8').read())
++cur.execute("grant usage on schema app to registafy_probe; grant select on all tables in schema app to registafy_probe")
++cur.execute("grant execute on function app.current_auth_user_id(), app.current_organization_id(), app.has_organization_role(uuid, text[]) to registafy_probe")
++
++passed = failed = 0
++def check(name, ok, detail=''):
++    global passed, failed
++    if ok: passed += 1; print('  ok  ', name)
++    else: failed += 1; print('  FAIL', name, detail)
++
++def as_user(user, role='registafy_runtime', org=None):
++    c = conn(); k = c.cursor(); k.execute(f"set role {role}")
++    k.execute("select set_config('app.auth_user_id', %s, false)", (user,))
++    if org: k.execute("select set_config('app.organization_id', %s, false)", (str(org),))
++    return k
++def expect_error(k, sql, args, needle):
++    try: k.execute(sql, args); return False, 'no error'
++    except psycopg2.Error as e:
++        return needle in (e.pgerror or ''), (e.pgerror or '')[:120]
++
++print('Tenant isolation')
++owner1, owner2 = 'user-owner-1', 'user-owner-2'
++k1 = as_user(owner1); k1.execute("select app.create_organization('Alpha Ltd','Alpha','alpha-test','a@x.ng')"); org1 = k1.fetchone()[0]
++k2 = as_user(owner2); k2.execute("select app.create_organization('Beta Ltd','Beta','beta-test','b@x.ng')"); org2 = k2.fetchone()[0]
++k1.execute("select count(*) from app.list_my_organizations()"); check('user sees only own organisation', k1.fetchone()[0] == 1)
++cur.execute("update app.organizations set status='active'")
++cur.execute("insert into app.sites(organization_id,name,latitude,longitude,geofence_radius_m) values (%s,'Alpha HQ',6.6018,3.3515,100),(%s,'Beta HQ',9.0,7.4,100)", (org1, org2))
++k = as_user(owner1, 'registafy_probe', org1); k.execute("select count(*) from app.sites"); check('RLS: org1 context sees only org1 sites', k.fetchone()[0] == 1)
++k = as_user(owner1, 'registafy_probe', org2); k.execute("select count(*) from app.sites"); check('RLS: org1 user cannot read org2 by switching context', k.fetchone()[0] == 0)
++k = as_user('nobody', 'registafy_probe', org1); k.execute("select count(*) from app.sites"); check('RLS: non-member sees nothing', k.fetchone()[0] == 0)
++k = as_user(owner1); ok, d = expect_error(k, "select count(*) from app.sites", (), 'permission denied'); check('runtime role has no direct table access', ok, d)
++
++def mk_emp(org, n, user):
++    cur.execute("insert into app.employees(organization_id,employee_number,first_name,last_name,auth_user_id,employment_status) values (%s,%s,'T',%s,%s,'active') returning id", (org, n, n, user))
++    return cur.fetchone()[0]
++e1, e2, e3 = mk_emp(org1,'E1','emp-1'), mk_emp(org1,'E2','emp-2'), mk_emp(org1,'E3','emp-3')
++mk_emp(org2,'X1','emp-x')
++
++def bind(user, inst, replace=False, reason=None, face=True, org=org1, integrity='pass'):
++    k = as_user(user); k.execute("select app.request_device_challenge(%s,%s)", (org, inst)); n = k.fetchone()[0]
++    k.execute("select app.bind_device(%s,%s,%s,%s,'android','1.0',%s,%s,%s,%s,%s)", (org, n, inst, 'fp-' + inst, integrity, face, face, replace, reason))
++    return k.fetchone()[0], n, k
++
++print('Device binding')
++I1, I2, I3 = 'install-aaaaaaaaaaaaaaaa', 'install-bbbbbbbbbbbbbbbb', 'install-cccccccccccccccc'
++d1, nonce1, k = bind('emp-1', I1); check('employee binds first phone', d1 is not None)
++ok, d = expect_error(k, "select app.bind_device(%s,%s,%s,'fp-x','android','1.0','pass',true,true,false,null)", (org1, nonce1, I1), 'CHALLENGE_INVALID'); check('challenge cannot be reused', ok, d)
++try: bind('emp-1', I2); check('second phone without replace is blocked', False)
++except psycopg2.Error as e: check('second phone without replace is blocked', 'DEVICE_ALREADY_BOUND' in e.pgerror)
++try: bind('emp-2', I1); check('one phone cannot serve two employees', False)
++except psycopg2.Error as e: check('one phone cannot serve two employees', 'DEVICE_IN_USE' in e.pgerror)
++try: bind('emp-2', I2, face=False); check('face proof is required', False)
++except psycopg2.Error as e: check('face proof is required', 'FACE_PROOF_REQUIRED' in e.pgerror)
++try: bind('emp-2', I2, integrity='fail'); check('integrity pass is required', False)
++except psycopg2.Error as e: check('integrity pass is required', 'INTEGRITY_REQUIRED' in e.pgerror)
++d1b, _, _ = bind('emp-1', I2, replace=True, reason='new phone')
++cur.execute("select count(*) filter (where status='active'), count(*) filter (where status='replaced') from app.devices where employee_id=%s", (e1,))
++check('replacement leaves exactly one active and one replaced', cur.fetchone() == (1, 1))
++# concurrency: two simultaneous binds for the same employee, different phones
++res = []
++def racer(inst):
++    try: bind('emp-3', inst); res.append('ok')
++    except psycopg2.Error as e: res.append('err')
++ts = [threading.Thread(target=racer, args=(i,)) for i in (I3, 'install-dddddddddddddddd')]
++[t.start() for t in ts]; [t.join() for t in ts]
++check('concurrent binds: exactly one wins', sorted(res) == ['err', 'ok'], str(res))
++
++print('Attendance decisions')
++cur.execute("insert into app.shifts(organization_id,name,start_local,end_local) values (%s,'All day','00:00','23:59') returning id", (org1,)); sh = cur.fetchone()[0]
++cur.execute("select id from app.sites where organization_id=%s", (org1,)); site = cur.fetchone()[0]
++cur.execute("select (now() at time zone 'Africa/Lagos')::date"); today = cur.fetchone()[0]
++for e in (e1, e2, e3): cur.execute("insert into app.shift_assignments(organization_id,employee_id,site_id,shift_id,work_date) values (%s,%s,%s,%s,%s)", (org1, e, site, sh, today))
++ctx = {}
++def ev(user, device, kind, lat=6.6018, lng=3.3515, acc=12, face=True, sf=None, off=0, integ=True, key=None, offline=False):
++    k = as_user(user); key = key or uuid.uuid4()
++    k.execute("select app.record_attendance_event(%s,%s,%s,%s,%s,%s,%s,now(),%s,%s,%s,%s,%s,%s,now(),'android')",
++              (org1, device, kind, str(key), lat, lng, acc, face, face, sf, integ, off, offline))
++    return k.fetchone()[0], key
++r, _ = ev('emp-1', d1b, 'clock_in'); check('inside site, good evidence: accepted, low risk', r['status'] == 'accepted' and r['risk_tier'] == 'low', str(r))
++r2, key = ev('emp-1', d1b, 'clock_in'); check('second clock-in is rejected', 'ALREADY_CLOCKED_IN' in r2['reason_codes'])
++r3, _ = ev('emp-1', d1b, 'clock_out'); check('clock-out before shift end is rejected', r3['status'] == 'rejected' and 'EARLY_CLOCK_OUT' in r3['reason_codes'])
++k = as_user('emp-1'); k.execute("select app.request_early_leave(%s,%s,'Hospital appointment')", (org1, today)); req = k.fetchone()[0]
++k = as_user('emp-1'); ok, d = expect_error(k, "select app.decide_early_leave(%s,%s,true,'ok')", (org1, req), 'FORBIDDEN'); check('employee cannot approve own early leave', ok, d)
++cur.execute("insert into app.organization_memberships(organization_id,auth_user_id,email,role) values (%s,'sup-1','s@x.ng','supervisor')", (org1,))
++k = as_user('sup-1'); k.execute("select app.decide_early_leave(%s,%s,true,'Approved')", (org1, req))
++r4, _ = ev('emp-1', d1b, 'clock_out'); check('approved early leave allows clock-out', r4['status'] == 'accepted', str(r4))
++d_e2, _, _ = bind('emp-2', I1)  # I1 was released by replacement above
++r, _ = ev('emp-2', d_e2, 'clock_in', lat=6.6031, lng=3.3515); check('142 m outside: rejected (no QR bypass)', r['status'] == 'rejected' and 'LOC_OUTSIDE_FENCE' in r['reason_codes'], str(r))
++r, _ = ev('emp-2', d_e2, 'clock_in', lat=6.6031, lng=3.3515, sf='qr'); check('outside with QR is still rejected', r['status'] == 'rejected', str(r))
++r, _ = ev('emp-2', d_e2, 'clock_in', acc=120); check('weak GPS without second factor: rejected, retry', r['status'] == 'rejected' and 'LOC_LOW_ACCURACY' in r['reason_codes'], str(r))
++r, _ = ev('emp-2', d_e2, 'clock_in', acc=120, sf='qr'); check('weak GPS with on-site QR: accepted for review (medium)', r['status'] == 'review' and r['risk_tier'] == 'medium', str(r))
++cur.execute("select id from app.attendance_events where employee_id=%s and event_status='review'", (e2,)); rev_id = cur.fetchone()[0]
++k = as_user('sup-1'); k.execute("select app.review_attendance_event(%s,%s,'accepted','Verified by supervisor on site')", (org1, rev_id))
++cur.execute("select effective_status from app.attendance_events_effective where id=%s", (rev_id,)); check('review decision becomes effective status', cur.fetchone()[0] == 'accepted')
++cur.execute("select id from app.attendance_events where employee_id=%s and event_status='accepted' limit 1", (e1,)); acc_id = cur.fetchone()[0]
++ok, d = expect_error(as_user('sup-1'), "select app.review_attendance_event(%s,%s,'rejected','nope')", (org1, acc_id), 'NOT_IN_REVIEW'); check('only events in review can be reviewed', ok, d)
++ok, d = expect_error(as_user('emp-1'), "select app.review_attendance_event(%s,%s,'accepted','self')", (org1, rev_id), 'FORBIDDEN'); check('employee cannot review events', ok, d)
++# fresh employee for remaining cases
++cur.execute("update app.devices set status='revoked' where employee_id=%s", (e3,))
++d_e3, _, _ = bind('emp-3', 'install-eeeeeeeeeeeeeeee')
++r, _ = ev('emp-3', d_e3, 'clock_in', face=False); check('face check failed: held for review, high risk', r['status'] == 'review' and r['risk_tier'] == 'high', str(r))
++r, _ = ev('emp-3', d_e3, 'clock_out', off=0, integ=False); check('failed integrity: rejected, high risk', r['status'] == 'rejected' and r['risk_tier'] == 'high', str(r))
++k = as_user('emp-3'); key = uuid.uuid4()
++k.execute("select app.record_attendance_event(%s,%s,'break_start',%s,6.6018,3.3515,12,now(),true,true,null,true,7200,false,now(),'android')", (org1, d_e3, str(key)))
++r = k.fetchone()[0]; check('phone clock 2h off: flagged TIME_DRIFT', 'TIME_DRIFT' in r['reason_codes'], str(r))
++k.execute("select app.record_attendance_event(%s,%s,'break_start',%s,6.6018,3.3515,12,now(),true,true,null,true,7200,false,now(),'android')", (org1, d_e3, str(key)))
++r_again = k.fetchone()[0]; check('replayed request returns the same event (idempotent)', r_again['replayed'] is True and r_again['event_id'] == r['event_id'])
++k = as_user('emp-x'); ok, d = expect_error(k, "select app.record_attendance_event(%s,null,'clock_in',%s,6.6,3.3,10,now(),true,true,null,true,0,false,now(),'android')", (org1, str(uuid.uuid4())), 'EMPLOYEE_NOT_FOUND'); check('employee of another org cannot write here', ok, d)
++
++print('Polygon geofence')
++cur.execute("insert into app.sites(organization_id,name,geofence_polygon) values (%s,'Poly','[[6.6000,3.3500],[6.6000,3.3530],[6.6030,3.3530],[6.6030,3.3500]]'::jsonb) returning id", (org1,)); poly = cur.fetchone()[0]
++cur.execute("select (app.site_presence(s, 6.6015, 3.3515)).inside, (app.site_presence(s, 6.6060, 3.3515)).inside, round(((app.site_presence(s, 6.6060, 3.3515)).boundary_m)::numeric) from app.sites s where id=%s", (poly,))
++a, b, dist = cur.fetchone(); check('point inside polygon is inside', a is True); check('point outside polygon is outside', b is False)
++check('outside distance to nearest edge is about 334 m', 320 <= dist <= 350, str(dist))
++
++print('Integrity')
++cur.execute("select app.verify_chain('attendance_events', %s)", (org1,)); check('attendance hash chain verifies', cur.fetchone()[0] is True)
++cur.execute("select app.verify_chain('audit_events', %s)", (org1,)); check('audit hash chain verifies', cur.fetchone()[0] is True)
++ok, d = expect_error(su.cursor(), "update app.attendance_events set latitude = 1", (), 'append-only'); check('events cannot be updated', ok, d)
++ok, d = expect_error(su.cursor(), "delete from app.audit_events", (), 'append-only'); check('audit cannot be deleted', ok, d)
++cur.execute("alter table app.attendance_events disable trigger attendance_events_immutable")
++cur.execute("update app.attendance_events set accuracy_m = 1 where id = (select id from app.attendance_events where organization_id=%s order by seq limit 1)", (org1,))
++cur.execute("alter table app.attendance_events enable trigger attendance_events_immutable")
++cur.execute("select app.verify_chain('attendance_events', %s)", (org1,)); check('tampering with an old row is detected', cur.fetchone()[0] is False)
++
++print(f'\n{passed} passed, {failed} failed'); sys.exit(1 if failed else 0)
