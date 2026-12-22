@@ -73,9 +73,33 @@ function validSlug(slug: string) {
 
 export default async function handler(request: Request): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'POST') return json({ ok: false, error: 'Method not allowed' }, 405)
-  if (process.env.REGISTAFY_ACCESS_ENABLED !== 'true') return json({ ok: false, error: 'Organisation access services are not activated.' }, 503)
+
+  // Fail with an actionable setup state instead of silently presenting an empty portal.
+  // The access flag must remain off until the Neon schema and restricted runtime role
+  // have been installed and verified by an operator.
+  if (process.env.REGISTAFY_ACCESS_ENABLED !== 'true') {
+    return json({
+      ok: false,
+      code: 'WORKSPACE_PROVISIONING_DISABLED',
+      error: 'Workspace creation and organisation access are not enabled yet. Complete and verify the Neon workspace setup before enabling access.',
+    }, 503)
+  }
+  if (!process.env.REGISTAFY_RUNTIME_DATABASE_URL) {
+    return json({
+      ok: false,
+      code: 'RUNTIME_DATABASE_NOT_CONFIGURED',
+      error: 'Workspace services are not fully configured: the restricted application database connection is missing.',
+    }, 503)
+  }
+  if (!process.env.NEON_AUTH_JWKS_URL || !process.env.NEON_AUTH_BASE_URL) {
+    return json({
+      ok: false,
+      code: 'AUTH_VERIFICATION_NOT_CONFIGURED',
+      error: 'Workspace services are not fully configured: server-side identity verification is missing.',
+    }, 503)
+  }
   const config = getConfig()
-  if (!config) return json({ ok: false, error: 'Access service is not configured' }, 503)
+  if (!config) return json({ ok: false, code: 'ACCESS_CONFIGURATION_INVALID', error: 'Workspace access configuration is invalid. Contact the system administrator.' }, 503)
 
   let identity: VerifiedIdentity | null
   try {
