@@ -26,7 +26,7 @@ const json = (body: Record<string, unknown>, status = 200) =>
 let remoteKeys: ReturnType<typeof createRemoteJWKSet> | null = null
 
 function getConfig() {
-  const databaseUrl = process.env.DATABASE_URL
+  const databaseUrl = process.env.REGISTAFY_RUNTIME_DATABASE_URL
   const jwksUrl = process.env.NEON_AUTH_JWKS_URL
   const authBaseUrl = process.env.NEON_AUTH_BASE_URL
   if (!databaseUrl || !jwksUrl || !authBaseUrl) return null
