@@ -80,8 +80,8 @@ function HomePage() {
           <ArrowRight size={18} />
         </a>
         <div className="portal-create">
-          <span>Setting up your organisation?</span>
-          <a href="/workspace/create" onClick={event => { event.preventDefault(); navigate('/workspace/create') }}>Create a workspace <ArrowRight size={14} /></a>
+          <span>Representing an organisation?</span>
+          <a href="/workspace/sign-up" onClick={event => { event.preventDefault(); navigate('/workspace/sign-up') }}>Register your organisation <ArrowRight size={14} /></a>
         </div>
         <div className="access-footer"><span><LockKeyhole size={13} /> One secure identity system</span><span>REGISTAFY</span></div>
       </section>
@@ -160,6 +160,7 @@ function WorkspaceCreatePage() {
         {checking ? <div className="auth-loading"><LoaderCircle size={18} className="spin"/> Checking your account…</div> : !signedIn ? <>
           <div className="provisioning-state"><span className="access-state-indicator"/><div><b>Sign in to continue</b><p>Workspace creation is tied to a verified Neon account. Your account will become the first owner only after the server confirms the request.</p></div></div>
           <a className="auth-submit auth-submit-link" href="/workspace" onClick={event => { event.preventDefault(); navigate('/workspace') }}>Sign in to create a workspace <ArrowRight size={15}/></a>
+          <a className="text-link" href="/workspace/sign-up" onClick={event => { event.preventDefault(); navigate('/workspace/sign-up') }}>New organisation? Register an owner account</a>
         </> : <form className="auth-form workspace-form" onSubmit={submit}>
           <label htmlFor="legal-name">Registered organisation name</label>
           <input id="legal-name" required minLength={2} maxLength={200} value={legalName} onChange={event => setLegalName(event.target.value)} placeholder="Your organisation's legal name"/>
