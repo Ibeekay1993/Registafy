@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react'
 import { ArrowRight, Building2, CheckCircle2, CircleUserRound, LockKeyhole, ShieldCheck, Users, Workflow, LogOut, LoaderCircle, BriefcaseBusiness } from 'lucide-react'
-import { authClient, authConfigurationReady } from './auth-client'
+import { authClient, authConfigurationReady, registrationAuthClient } from './auth-client'
 
 type AuthSession = { user: { id: string; name?: string | null; email?: string | null } }
 type Portal = 'workspace' | 'employee'
@@ -195,7 +195,7 @@ function WorkspaceSignUpPage() {
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setMessage('')
-    if (!authClient || !authConfigurationReady) {
+    if (!registrationAuthClient || !authConfigurationReady) {
       setMessage('Secure account registration is not configured for this deployment.')
       return
     }
@@ -209,26 +209,30 @@ function WorkspaceSignUpPage() {
     }
     setSubmitting(true)
     try {
-      const result = await authClient.signUp({
+      const result = await registrationAuthClient.signUp.email({
         email: email.trim().toLowerCase(),
         password,
-        options: { data: { name: name.trim() } },
+        name: name.trim(),
       })
       if (result.error) {
-        setMessage(result.error.message || 'We could not create your account. Check your details and try again.')
+        const detail = result.error.message || 'We could not create your account.'
+        setMessage(/already exists|already registered|user already/i.test(detail)
+          ? 'An account may already exist for this email. Try signing in instead, or use the password reset option.'
+          : detail)
         return
       }
       setComplete(true)
       setPassword('')
       setConfirmPassword('')
-      const sessionResult = await authClient.getSession()
-      if (sessionResult.data?.session?.access_token) {
+      const sessionResult = await authClient?.getSession()
+      if (sessionResult?.data?.session?.access_token) {
         navigate('/workspace/create')
         return
       }
-      setMessage('Your account has been created. Check your email for the verification link, then sign in to create your organisation workspace.')
-    } catch {
-      setMessage('Account registration could not be completed. Please try again.')
+      setMessage('Your account was created. If email verification is enabled, open the verification email first. Then sign in to create your organisation workspace.')
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Unexpected registration error.'
+      setMessage(detail.slice(0, 240))
     } finally {
       setSubmitting(false)
     }
