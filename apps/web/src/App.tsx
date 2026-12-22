@@ -5,7 +5,7 @@ import { authClient, authConfigurationReady } from './auth-client'
 type AuthSession = { user: { id: string; name?: string | null; email?: string | null } }
 type Portal = 'workspace' | 'employee'
 type Membership = { organization_id: string; display_name: string; slug: string; member_role: string; organization_status: string; dashboardPath: string }
-type Page = 'home' | 'workspace-login' | 'workspace-create' | 'employee-login' | 'dashboard'
+type Page = 'home' | 'workspace-login' | 'workspace-create' | 'workspace-signup' | 'employee-login' | 'dashboard'
 
 const capabilities = [
   { icon: Users, title: 'People operations', detail: 'Bring teams, roles and workforce records into one organised workspace.' },
@@ -16,6 +16,7 @@ const capabilities = [
 function resolvePage(pathname: string, hostname: string): Page {
   const path = pathname.replace(/\/+$/, '') || '/'
   if (path === '/workspace/create') return 'workspace-create'
+  if (path === '/workspace/sign-up' || path === '/workspace/signup' || path === '/workspace/register') return 'workspace-signup'
   if (path === '/workspace' || path === '/workspace/login') return 'workspace-login'
   if (path === '/employee' || path === '/employee/login') return 'employee-login'
   if (path === '/employee/home' || path.startsWith('/app/')) return 'dashboard'
@@ -180,6 +181,91 @@ function WorkspaceCreatePage() {
   </main>
 }
 
+
+function WorkspaceSignUpPage() {
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [message, setMessage] = useState('')
+  const [complete, setComplete] = useState(false)
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setMessage('')
+    if (!authClient || !authConfigurationReady) {
+      setMessage('Secure account registration is not configured for this deployment.')
+      return
+    }
+    if (password.length < 8) {
+      setMessage('Use a password with at least 8 characters.')
+      return
+    }
+    if (password !== confirmPassword) {
+      setMessage('The passwords do not match.')
+      return
+    }
+    setSubmitting(true)
+    try {
+      const result = await authClient.signUp({
+        email: email.trim().toLowerCase(),
+        password,
+        options: { data: { name: name.trim() } },
+      })
+      if (result.error) {
+        setMessage(result.error.message || 'We could not create your account. Check your details and try again.')
+        return
+      }
+      setComplete(true)
+      setPassword('')
+      setConfirmPassword('')
+      const sessionResult = await authClient.getSession()
+      if (sessionResult.data?.session?.access_token) {
+        navigate('/workspace/create')
+        return
+      }
+      setMessage('Your account has been created. Check your email for the verification link, then sign in to create your organisation workspace.')
+    } catch {
+      setMessage('Account registration could not be completed. Please try again.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return <main className="entry-page">
+    <EntryHeader />
+    <section className="single-panel-wrap">
+      <section className="access-panel login-panel" aria-labelledby="signup-title">
+        <div className="access-panel-top">
+          <div className="access-icon"><Building2 size={22}/></div>
+          <span className="access-eyebrow">ORGANISATION REGISTRATION</span>
+        </div>
+        <h1 className="onboarding-title" id="signup-title">Create your organisation account.</h1>
+        <p className="access-description">Register as the organisation owner. You will create your organisation workspace after your email identity is verified.</p>
+        <div className="access-divider"/>
+        {complete ? <div className="provisioning-state"><span className="access-state-indicator"/><div><b>Account registration submitted</b><p>{message || 'Continue to your organisation workspace setup.'}</p></div></div> : <form className="auth-form" onSubmit={submit}>
+          <label htmlFor="signup-name">Your full name</label>
+          <input id="signup-name" autoComplete="name" required minLength={2} maxLength={120} value={name} onChange={event => setName(event.target.value)} placeholder="Full name"/>
+          <label htmlFor="signup-email">Work email</label>
+          <input id="signup-email" type="email" autoComplete="email" required maxLength={254} value={email} onChange={event => setEmail(event.target.value)} placeholder="you@organisation.com"/>
+          <label htmlFor="signup-password">Password</label>
+          <input id="signup-password" type="password" autoComplete="new-password" required minLength={8} value={password} onChange={event => setPassword(event.target.value)} placeholder="At least 8 characters"/>
+          <label htmlFor="signup-confirm">Confirm password</label>
+          <input id="signup-confirm" type="password" autoComplete="new-password" required minLength={8} value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} placeholder="Enter password again"/>
+          <div className="access-guidance"><ShieldCheck size={16}/><span>Creating an account does not grant access to an organisation. The first owner role is assigned only when the server successfully provisions your workspace.</span></div>
+          <button className="auth-submit" type="submit" disabled={submitting}>{submitting ? <><LoaderCircle size={16} className="spin"/> Creating account…</> : 'Create organisation account'}</button>
+        </form>}
+        {message && !complete && <p className="auth-message" role="status">{message}</p>}
+        {complete && <button className="auth-submit" type="button" onClick={() => navigate('/workspace')}>Continue to sign in <ArrowRight size={15}/></button>}
+        <a className="text-link" href="/workspace" onClick={event => { event.preventDefault(); navigate('/workspace') }}>Already registered? Sign in</a>
+        <div className="access-footer"><span><LockKeyhole size={13}/> Secure owner registration</span><span>REGISTAFY</span></div>
+      </section>
+    </section>
+    <Footer/>
+  </main>
+}
+
 function LoginPage({ portal }: { portal: Portal }) {
   const isEmployee = portal === 'employee'
   const [session, setSession] = useState<AuthSession | null>(null)
@@ -306,6 +392,7 @@ function LoginPage({ portal }: { portal: Portal }) {
             <input id="password" type="password" autoComplete="current-password" required value={password} onChange={event => setPassword(event.target.value)} placeholder="Enter your password" />
             <button className="auth-submit" type="submit" disabled={submitting}>{submitting ? <><LoaderCircle size={16} className="spin" /> Signing in…</> : 'Sign in securely'}</button>
           </form>}
+          {!isEmployee && <a className="text-link" href="/workspace/sign-up" onClick={event => { event.preventDefault(); navigate('/workspace/sign-up') }}>New organisation? Create an owner account</a>}
           {message && <p className="auth-message" role="status">{message}</p>}
           <div className="access-guidance"><ShieldCheck size={16} /><span>{isEmployee ? 'Only an active employee membership can open the employee portal.' : 'Only an authorised organisation membership can open workspace tools.'} Your role is confirmed by REGISTAFY, not selected here.</span></div>
         </>}
@@ -409,6 +496,7 @@ export default function App() {
   }, [])
   const page = useMemo(() => resolvePage(window.location.pathname, window.location.hostname), [locationKey])
   if (page === 'workspace-create') return <WorkspaceCreatePage />
+  if (page === 'workspace-signup') return <WorkspaceSignUpPage />
   if (page === 'workspace-login') return <LoginPage portal="workspace" />
   if (page === 'employee-login') return <LoginPage portal="employee" />
   if (page === 'dashboard') return <DashboardPage />
