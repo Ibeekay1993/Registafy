@@ -1,0 +1,19 @@
+{
+  "name": "Registafy",
+  "short_name": "Registafy",
+  "description": "Attendance, shifts, and verified check-ins.",
+  "start_url": "/employee",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f5f6f4",
+  "theme_color": "#143b32",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,17 +1,19 @@
 {
   "name": "Registafy Employee",
   "short_name": "Registafy",
-  "description": "Your workday, made clear.",
+  "description": "Attendance, shifts, and verified check-ins.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#f2f5f1",
-  "theme_color": "#123b32",
+  "orientation": "portrait",
+  "background_color": "#f5f6f4",
+  "theme_color": "#143b32",
   "icons": [
     {
       "src": "/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "any"
+      "purpose": "any maskable"
     }
   ]
 }

@@ -19,6 +19,7 @@ import {
   registerAccount,
   requestPasswordReset,
   resendVerificationEmail,
+  verifyEmailCode,
 } from './auth-client'
 import { WorkspaceApp, type Role } from './workspace'
 
@@ -193,6 +194,9 @@ function OrgSignUpPage() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
+  const [otp, setOtp] = useState('')
+  const [verifying, setVerifying] = useState(false)
+  const [verifiedDone, setVerifiedDone] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [resending, setResending] = useState(false)
   const [message, setMessage] = useState('')
@@ -233,11 +237,31 @@ function OrgSignUpPage() {
         return
       }
       setComplete(true)
-      setMessage(`Check ${email.trim().toLowerCase()} for a verification link, then sign in.`)
+      setMessage(`Enter the 6-digit code sent to ${email.trim().toLowerCase()}.`)
     } catch (err) {
       setError(err instanceof Error ? err.message.slice(0, 200) : 'Unexpected registration error.')
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  const handleVerifyCode = async (event: FormEvent) => {
+    event.preventDefault()
+    setError(''); setMessage(''); setVerifying(true)
+    try {
+      const res = await verifyEmailCode(email, otp)
+      if (!res.ok) {
+        setError(res.error)
+        return
+      }
+      if (res.hasSession) {
+        navigate('/workspace/create')
+        return
+      }
+      setVerifiedDone(true)
+      setMessage('Email verified. Sign in to create your workspace.')
+    } finally {
+      setVerifying(false)
     }
   }
 
@@ -246,7 +270,7 @@ function OrgSignUpPage() {
     try {
       const res = await resendVerificationEmail(email, `${window.location.origin}/workspace/create`)
       if (!res.ok) setError(res.error)
-      else setMessage(`Verification email resent to ${email.trim().toLowerCase()}.`)
+      else setMessage(`A new 6-digit code was sent to ${email.trim().toLowerCase()}.`)
     } finally {
       setResending(false)
     }
@@ -264,18 +288,44 @@ function OrgSignUpPage() {
           </div>
 
           {complete ? (
-            <div className="auth-state-box">
-              <div className="status-row"><span className="dot dot-ok" /><b>Verification sent</b></div>
-              <p>{message}</p>
-              <div className="auth-btn-stack">
+            verifiedDone ? (
+              <div className="auth-state-box">
+                <div className="status-row"><span className="dot dot-ok" /><b>Email verified</b></div>
+                <p>{message}</p>
                 <button className="btn-primary full" type="button" onClick={() => navigate('/workspace')}>
                   Continue to sign in <ArrowRight size={16} />
                 </button>
-                <button className="btn-secondary full" type="button" disabled={resending} onClick={() => void handleResend()}>
-                  {resending ? <LoaderCircle size={15} className="spin" /> : null} Resend email
-                </button>
               </div>
-            </div>
+            ) : (
+              <form className="form" onSubmit={e => void handleVerifyCode(e)}>
+                <div className="status-row"><span className="dot dot-ok" /><b>Check your email</b></div>
+                <p className="muted">{message}</p>
+                <label className="field">
+                  <span>Verification code</span>
+                  <input
+                    className="otp-input mono"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    required
+                    maxLength={6}
+                    value={otp}
+                    onChange={e => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="000000"
+                  />
+                </label>
+                <button className="btn-primary full" type="submit" disabled={verifying || otp.length < 6}>
+                  {verifying ? <><LoaderCircle size={16} className="spin" /> Verifying</> : 'Verify email'}
+                </button>
+                <div className="auth-btn-stack" style={{ marginTop: 4 }}>
+                  <button className="btn-secondary full" type="button" disabled={resending} onClick={() => void handleResend()}>
+                    {resending ? <LoaderCircle size={15} className="spin" /> : null} Resend code
+                  </button>
+                  <button className="inline-link" type="button" onClick={() => navigate('/workspace')}>
+                    Already verified? Sign in
+                  </button>
+                </div>
+              </form>
+            )
           ) : (
             <form className="form" onSubmit={e => void submit(e)}>
               <label className="field">
@@ -711,6 +761,7 @@ function LoginPage({ portal }: { portal: Portal }) {
   const [error, setError] = useState('')
   const [serverVerified, setServerVerified] = useState(false)
   const [emailVerified, setEmailVerified] = useState(true)
+  const [loginOtp, setLoginOtp] = useState('')
   const [pendingInvites, setPendingInvites] = useState(0)
   const [memberships, setMemberships] = useState<Membership[]>([])
   const [membershipLoading, setMembershipLoading] = useState(false)
@@ -820,11 +871,29 @@ function LoginPage({ portal }: { portal: Portal }) {
   const handleResend = async () => {
     const target = session?.user.email || email
     if (!target) return
-    setSubmitting(true); setError('')
+    setSubmitting(true); setError(''); setNotice('')
     try {
       const res = await resendVerificationEmail(target, `${window.location.origin}/${isEmployee ? 'employee' : 'workspace'}`)
       if (!res.ok) setError(res.error)
-      else setNotice(`Verification email sent to ${target}.`)
+      else setNotice(`6-digit code sent to ${target}.`)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleVerifyInline = async (e: FormEvent) => {
+    e.preventDefault()
+    const target = session?.user.email || email
+    if (!target) return
+    setSubmitting(true); setError(''); setNotice('')
+    try {
+      const res = await verifyEmailCode(target, loginOtp)
+      if (!res.ok) { setError(res.error); return }
+      setLoginOtp('')
+      setEmailVerified(true)
+      setNotice('Email verified.')
+      const freshToken = await getAccessToken()
+      if (freshToken) await loadMemberships(freshToken)
     } finally {
       setSubmitting(false)
     }
@@ -869,10 +938,24 @@ function LoginPage({ portal }: { portal: Portal }) {
               {accessError && <p className="notice notice-warn">{accessError}</p>}
 
               {serverVerified && !emailVerified && (
-                <div className="notice notice-warn">
-                  <span>Email not verified yet{pendingInvites > 0 ? ` — ${pendingInvites} pending invitation(s)` : ''}.</span>
-                  <button type="button" className="inline-link" disabled={submitting} onClick={() => void handleResend()}>Resend link</button>
-                </div>
+                <form className="otp-inline-box" onSubmit={e => void handleVerifyInline(e)}>
+                  <div className="notice notice-warn" style={{ margin: 0 }}>
+                    <span>Verify your email{pendingInvites > 0 ? ` to claim ${pendingInvites} invitation(s)` : ''}.</span>
+                    <button type="button" className="inline-link" disabled={submitting} onClick={() => void handleResend()}>Send code</button>
+                  </div>
+                  <div className="invite-url-row">
+                    <input
+                      className="otp-input mono"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      value={loginOtp}
+                      onChange={e => setLoginOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="6-digit code"
+                    />
+                    <button className="btn-primary" type="submit" disabled={submitting || loginOtp.length < 6}>Verify</button>
+                  </div>
+                </form>
               )}
 
               {serverVerified && (

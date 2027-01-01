@@ -730,3 +730,10 @@ button, input, select { font-family: inherit; }
 }
 .invite-share-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .invite-share-row a { text-decoration: none; }
+.otp-input {
+  text-align: center;
+  font-size: 20px !important;
+  letter-spacing: 0.35em;
+  font-weight: 500;
+}
+.otp-inline-box { display: grid; gap: 10px; }
