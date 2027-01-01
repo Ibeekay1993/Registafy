@@ -197,18 +197,22 @@ export function SiteMapPicker({
     setGpsNote({ tone: 'ok', text: 'Refining live location…' })
 
     let bestAcc = Infinity
+    let bestCoords: { lat: number; lng: number } | null = null
     const map = mapRef.current
 
     const finalize = (finalAcc: number) => {
       stopWatch()
       if (!Number.isFinite(finalAcc)) return
       const fmtAcc = finalAcc >= 1000 ? `±${(finalAcc / 1000).toFixed(1)} km` : `±${Math.round(finalAcc)} m`
-      if (finalAcc <= 30) {
-        setGpsNote({ tone: 'ok', text: `Live GPS locked (${fmtAcc}). Click the map if you want to nudge the pin.` })
+      if (finalAcc <= 50 && bestCoords) {
+        onPick(bestCoords)
+        if (accCircleRef.current) { accCircleRef.current.remove(); accCircleRef.current = null }
+        setGpsNote({ tone: 'ok', text: `Verified satellite GPS locked (${fmtAcc}). Click the map if you want to nudge the pin.` })
       } else {
+        if (accCircleRef.current) { accCircleRef.current.remove(); accCircleRef.current = null }
         setGpsNote({
           tone: 'warn',
-          text: `Best location your device could provide is ${fmtAcc} (shown in amber). Laptops lack a hardware GPS chip — switch to Satellite and click your exact rooftop, or open Sites on your phone at the office gate.`,
+          text: `Ignored approximate network location (${fmtAcc}). Laptops use ISP/fibre routing that can show the wrong city or state. Open Sites on your phone at the office gate and tap My GPS, OR search your real street address, switch to Satellite, and click your exact roof.`,
         })
       }
     }
@@ -218,22 +222,29 @@ export function SiteMapPicker({
         const acc = pos.coords.accuracy || 9999
         if (acc < bestAcc) {
           bestAcc = acc
-          onPick({ lat: pos.coords.latitude, lng: pos.coords.longitude })
-          if (map) {
+          bestCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude }
+          // Only drop/move the pin automatically when accuracy is real hardware GPS (<= 50 m).
+          if (acc <= 50) {
+            onPick(bestCoords)
+            if (accCircleRef.current) { accCircleRef.current.remove(); accCircleRef.current = null }
+          } else if (map) {
             if (accCircleRef.current) accCircleRef.current.remove()
-            if (acc > 30) {
-              accCircleRef.current = L.circle([pos.coords.latitude, pos.coords.longitude], {
-                radius: Math.min(acc, 5000),
-                color: '#d97706',
-                weight: 1,
-                dashArray: '4 4',
-                fillColor: '#d97706',
-                fillOpacity: 0.08,
-              }).addTo(map)
-            }
+            accCircleRef.current = L.circle([pos.coords.latitude, pos.coords.longitude], {
+              radius: Math.min(acc, 5000),
+              color: '#d97706',
+              weight: 1,
+              dashArray: '4 4',
+              fillColor: '#d97706',
+              fillOpacity: 0.08,
+            }).addTo(map)
           }
           const fmtAcc = acc >= 1000 ? `±${(acc / 1000).toFixed(1)} km` : `±${Math.round(acc)} m`
-          setGpsNote({ tone: acc <= 30 ? 'ok' : 'warn', text: `Refining live location… best so far ${fmtAcc}` })
+          setGpsNote({
+            tone: acc <= 50 ? 'ok' : 'warn',
+            text: acc <= 50
+              ? `Refining satellite GPS… best so far ${fmtAcc}`
+              : `Approximate network signal (${fmtAcc}) — waiting for satellite GPS (not saving this pin yet)…`,
+          })
           if (acc <= 25) finalize(acc)
         }
       },

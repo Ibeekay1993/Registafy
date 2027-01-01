@@ -853,22 +853,37 @@ function Sites({ ctx }: { ctx: Ctx }) {
         <Card
           title="Add office location & geofence"
           action={
-            <a
-              className="wk-btn wk-ghost wk-small"
-              href="https://www.google.com/maps"
-              target="_blank"
-              rel="noreferrer"
-              style={{ textDecoration: 'none' }}
-            >
-              Open Google Maps
-            </a>
+            <div className="wk-btn-row">
+              <a
+                className="wk-btn wk-ghost wk-small"
+                href={`https://wa.me/?text=${encodeURIComponent(`Open this on your phone at the office gate to set exact GPS location: ${window.location.href}`)}`}
+                target="_blank"
+                rel="noreferrer"
+                style={{ textDecoration: 'none' }}
+              >
+                Send to phone
+              </a>
+              <button
+                type="button"
+                className="wk-btn wk-ghost wk-small"
+                onClick={() => {
+                  try { void navigator.clipboard.writeText(window.location.href) } catch { /* ignore */ }
+                  setLocalMsg({ ok: true, text: 'Sites link copied — open it on your phone at the office gate.' })
+                }}
+              >
+                <Copy size={13} /> Copy link
+              </button>
+            </div>
           }
         >
-          <ol className="install-steps" style={{ marginBottom: 14 }}>
-            <li><b>On a laptop (most accurate):</b> click <b>Open Google Maps</b>, right-click your exact building, click the coordinates to copy, and paste them into the map search box below — or search your street, switch to <b>Satellite</b>, and click your roof. <i>(On a phone at your gate, tap <b>My GPS</b>.)</i></li>
-            <li>Adjust <b>Radius (m)</b> so the blue circle covers your office and gate (100 m is a good start).</li>
-            <li>Keep <b>Set as Default site</b> checked below so geofencing turns on immediately.</li>
+          <ol className="install-steps" style={{ marginBottom: 12 }}>
+            <li><b>Recommended (guaranteed on-site):</b> tap <b>Send to phone</b>, walk to your office gate/reception, open the link on your phone, and tap <b>My GPS</b>. Registafy automatically blocks weak laptop/ISP signals and only accepts true satellite GPS (<code>&le; 50 m</code>).</li>
+            <li><b>Setting up from a laptop:</b> type your real street address or landmark into the search box below, switch to <b>Satellite</b>, zoom in, and click your exact office roof.</li>
+            <li>Set <b>Radius (m)</b> to match your compound (e.g. <b>50–100 m</b>) and keep <b>Set as Default site</b> checked so staff must be on the premises to clock in.</li>
           </ol>
+          <p className="wk-msg wk-msg-warn" style={{ marginBottom: 14 }}>
+            <b>Important:</b> Do not click &ldquo;Your location&rdquo; or the blue dot on Google Maps from a laptop — fibre/ISP routing often shows the wrong city or state (e.g. Abeokuta or Lagos).
+          </p>
           <form className="wk-form" onSubmit={e => void submit(e)}>
             <Field label="Name"><input required value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="Main office" /></Field>
             <Field label="Address"><input value={f.address} onChange={e => setF({ ...f, address: e.target.value })} placeholder="Street, area, city" /></Field>
