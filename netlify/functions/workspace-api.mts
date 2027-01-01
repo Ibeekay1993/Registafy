@@ -101,37 +101,7 @@ async function trySendInviteEmail(input: {
   const subject = input.orgName ? `You're invited to join ${orgLabel} on Registafy` : 'Your Registafy invitation'
   const appOrigin = (input.origin || 'https://registafy.netlify.app').replace(/\/+$/, '')
   const logoUrl = `${appOrigin}/icon-192.png`
-  const joinUrl = input.joinUrl || `${appOrigin}/join`
-  const joinDisplay = joinUrl.replace(/^https?:\/\//, '')
-  const codeText = input.inviteCode ? `\n\nOr enter your personal 6-digit invite code at ${joinDisplay}: ${input.inviteCode}` : ''
-  const textBody = `${greeting}\n\n${orgLabel} has invited you to join their workspace on Registafy as ${roleTitle}.\n\nActivate your account here:\n${input.inviteUrl}${codeText}\n\nThis invitation is locked to ${input.to}, can be used once, and expires in 7 days.`
-
-  const codeBlock = input.inviteCode
-    ? `<tr>
-  <td style="padding:20px 32px 0">
-    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
-      <tr>
-        <td style="border-top:1px solid #e5e7eb;font-size:1px;line-height:1px">&nbsp;</td>
-        <td align="center" style="white-space:nowrap;padding:0 12px;font-size:11px;font-weight:600;letter-spacing:0.08em;color:#64748b;text-transform:uppercase">Or use your code</td>
-        <td style="border-top:1px solid #e5e7eb;font-size:1px;line-height:1px">&nbsp;</td>
-      </tr>
-    </table>
-  </td>
-</tr>
-<tr>
-  <td style="padding:16px 32px 0">
-    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px">
-      <tr>
-        <td align="center" style="padding:18px 20px">
-          <div style="font-size:12px;font-weight:500;color:#475569;margin:0 0 8px">Personal 6-digit invite code</div>
-          <div style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:30px;font-weight:700;letter-spacing:0.28em;color:#1d4ed8;padding-left:0.28em">${escapeHtml(input.inviteCode)}</div>
-          <div style="font-size:12px;color:#475569;margin:10px 0 0">Enter it at <a href="${escapeHtml(joinUrl)}" style="color:#2563eb;font-weight:600;text-decoration:none">${escapeHtml(joinDisplay)}</a></div>
-        </td>
-      </tr>
-    </table>
-  </td>
-</tr>`
-    : ''
+  const textBody = `${greeting}\n\n${orgLabel} has invited you to join their workspace on Registafy as ${roleTitle}.\n\nClick the link below to accept your invitation and create your password:\n${input.inviteUrl}\n\nThis invitation is locked to ${input.to}, can be used once, and expires in 7 days.`
 
   const htmlBody = `<!doctype html>
 <html lang="en">
@@ -160,7 +130,7 @@ async function trySendInviteEmail(input: {
             <td style="padding:28px 32px 0">
               <h1 style="margin:0 0 12px;font-size:22px;line-height:1.25;font-weight:700;letter-spacing:-0.02em;color:#0f172a">You&rsquo;re invited to join ${escapeHtml(orgLabel)}</h1>
               <p style="margin:0 0 10px;font-size:15px;line-height:1.55;color:#334155">${escapeHtml(greeting)}</p>
-              <p style="margin:0 0 24px;font-size:15px;line-height:1.55;color:#334155"><strong>${escapeHtml(orgLabel)}</strong> added you as <strong>${escapeHtml(roleTitle)}</strong> on Registafy. Activate your account to set your password, view shifts, and check in securely.</p>
+              <p style="margin:0 0 24px;font-size:15px;line-height:1.55;color:#334155"><strong>${escapeHtml(orgLabel)}</strong> added you as <strong>${escapeHtml(roleTitle)}</strong> on Registafy. Click below to create your password and activate your account.</p>
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
                 <tr>
                   <td align="center" style="border-radius:8px;background:#2563eb">
@@ -170,9 +140,8 @@ async function trySendInviteEmail(input: {
               </table>
             </td>
           </tr>
-          ${codeBlock}
           <tr>
-            <td style="padding:22px 32px 26px">
+            <td style="padding:24px 32px 26px">
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-top:1px solid #eef2f6">
                 <tr>
                   <td style="padding-top:16px;font-size:12px;line-height:1.5;color:#64748b">

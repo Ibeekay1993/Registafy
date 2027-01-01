@@ -364,7 +364,7 @@ function InviteLinkModal({
         </div>
         {invite.emailSent ? (
           <p className="wk-msg wk-msg-ok" style={{ margin: 0 }}>
-            Email sent to <b>{invite.email}</b> with their one-click link and 6-digit code. Expires in 7 days or once used.
+            Email sent to <b>{invite.email}</b> with their one-click invitation link. Expires in 7 days or once used.
           </p>
         ) : (
           <p className="wk-hint">
