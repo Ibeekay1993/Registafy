@@ -814,8 +814,9 @@ button, input, select { font-family: inherit; }
 
 /* ---------------- Free OpenStreetMap Site Picker ---------------- */
 .map-picker { display: grid; gap: 10px; margin-top: 12px; grid-column: 1 / -1; }
-.map-search-row { display: flex; gap: 8px; }
-.map-search-row input { flex: 1; min-width: 0; }
+.map-search-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.map-search-row input { flex: 1 1 200px; min-width: 0; height: 40px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 14px; outline: none; }
+.map-search-row input:focus { border-color: var(--brand); }
 .map-results {
   background: var(--surface);
   border: 1px solid var(--line-strong);
@@ -849,6 +850,14 @@ button, input, select { font-family: inherit; }
   border-radius: 8px;
   background: var(--warn-bg);
   color: var(--warn-ink);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.map-ok-note {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--ok-bg);
+  color: var(--ok-ink);
   font-size: 13px;
   line-height: 1.45;
 }

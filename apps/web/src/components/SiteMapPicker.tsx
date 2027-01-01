@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { LoaderCircle, MapPin, Search } from 'lucide-react'
+import { Layers, LoaderCircle, MapPin, Search } from 'lucide-react'
 
 type GeoResult = {
   display_name: string
@@ -11,6 +11,9 @@ type GeoResult = {
 
 const DEFAULT_LAT = 7.3775
 const DEFAULT_LNG = 3.9470
+
+const STREET_TILES = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
+const SATELLITE_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
 
 export function SiteMapPicker({
   latitude,
@@ -25,26 +28,44 @@ export function SiteMapPicker({
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<L.Map | null>(null)
+  const tileRef = useRef<L.TileLayer | null>(null)
   const markerRef = useRef<L.CircleMarker | null>(null)
   const circleRef = useRef<L.Circle | null>(null)
+  const accCircleRef = useRef<L.Circle | null>(null)
+  const watchIdRef = useRef<number | null>(null)
+  const timerRef = useRef<number | null>(null)
 
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
+  const [locating, setLocating] = useState(false)
+  const [satellite, setSatellite] = useState(false)
   const [results, setResults] = useState<GeoResult[]>([])
   const [searchError, setSearchError] = useState('')
-  const [gpsWarning, setGpsWarning] = useState('')
+  const [gpsNote, setGpsNote] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null)
 
   const parsedLat = Number(latitude)
   const parsedLng = Number(longitude)
   const hasCoords = latitude.trim() !== '' && longitude.trim() !== '' && Number.isFinite(parsedLat) && Number.isFinite(parsedLng)
 
+  const stopWatch = () => {
+    if (watchIdRef.current !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(watchIdRef.current)
+      watchIdRef.current = null
+    }
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+    setLocating(false)
+  }
+
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
     const startLat = hasCoords ? parsedLat : DEFAULT_LAT
     const startLng = hasCoords ? parsedLng : DEFAULT_LNG
-    const map = L.map(containerRef.current, { scrollWheelZoom: true }).setView([startLat, startLng], hasCoords ? 16 : 12)
+    const map = L.map(containerRef.current, { scrollWheelZoom: true }).setView([startLat, startLng], hasCoords ? 17 : 12)
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    const tiles = L.tileLayer(STREET_TILES, {
       attribution: '&copy; OpenStreetMap',
       maxZoom: 19,
     }).addTo(map)
@@ -62,26 +83,43 @@ export function SiteMapPicker({
       color: '#143b32',
       weight: 2,
       fillColor: '#143b32',
-      fillOpacity: 0.14,
+      fillOpacity: 0.16,
     }).addTo(map)
 
     map.on('click', (e: L.LeafletMouseEvent) => {
-      setGpsWarning('')
+      stopWatch()
+      setGpsNote(null)
+      if (accCircleRef.current) { accCircleRef.current.remove(); accCircleRef.current = null }
       onPick({ lat: e.latlng.lat, lng: e.latlng.lng })
     })
 
     mapRef.current = map
+    tileRef.current = tiles
     markerRef.current = pin
     circleRef.current = fence
 
     return () => {
+      stopWatch()
       map.remove()
       mapRef.current = null
+      tileRef.current = null
       markerRef.current = null
       circleRef.current = null
+      accCircleRef.current = null
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+    if (tileRef.current) tileRef.current.remove()
+    tileRef.current = L.tileLayer(satellite ? SATELLITE_TILES : STREET_TILES, {
+      attribution: satellite ? '&copy; Esri World Imagery' : '&copy; OpenStreetMap',
+      maxZoom: 19,
+    }).addTo(map)
+    tileRef.current.bringToBack()
+  }, [satellite])
 
   useEffect(() => {
     const map = mapRef.current
@@ -94,7 +132,7 @@ export function SiteMapPicker({
       const pos: L.LatLngExpression = [parsedLat, parsedLng]
       pin.setLatLng(pos)
       fence.setLatLng(pos)
-      map.setView(pos, Math.max(map.getZoom(), 16), { animate: true })
+      map.setView(pos, Math.max(map.getZoom(), 17), { animate: true })
     }
   }, [hasCoords, parsedLat, parsedLng, radius])
 
@@ -108,7 +146,7 @@ export function SiteMapPicker({
       if (!res.ok) throw new Error('Search failed')
       const data = await res.json() as GeoResult[]
       if (!Array.isArray(data) || data.length === 0) {
-        setSearchError('No matching address found. Try adding your city, or click directly on the map.')
+        setSearchError('No matching address found. Switch to Satellite and click your building directly.')
       } else {
         setResults(data)
       }
@@ -119,24 +157,68 @@ export function SiteMapPicker({
     }
   }
 
+  // Multi-sample watchPosition: keeps the tightest GPS/Wi-Fi fix over up to 8 seconds
+  // instead of settling on the first rough network estimate.
   const useDeviceGps = () => {
-    setGpsWarning(''); setSearchError('')
+    setSearchError('')
     if (!navigator.geolocation) {
       setSearchError('Location is not available in this browser.')
       return
     }
-    navigator.geolocation.getCurrentPosition(
+    stopWatch()
+    setLocating(true)
+    setGpsNote({ tone: 'ok', text: 'Refining live location…' })
+
+    let bestAcc = Infinity
+    const map = mapRef.current
+
+    const finalize = (finalAcc: number) => {
+      stopWatch()
+      if (!Number.isFinite(finalAcc)) return
+      const fmtAcc = finalAcc >= 1000 ? `±${(finalAcc / 1000).toFixed(1)} km` : `±${Math.round(finalAcc)} m`
+      if (finalAcc <= 30) {
+        setGpsNote({ tone: 'ok', text: `Live GPS locked (${fmtAcc}). Click the map if you want to nudge the pin.` })
+      } else {
+        setGpsNote({
+          tone: 'warn',
+          text: `Best location your device could provide is ${fmtAcc} (shown in amber). Laptops lack a hardware GPS chip — switch to Satellite and click your exact rooftop, or open Sites on your phone at the office gate.`,
+        })
+      }
+    }
+
+    watchIdRef.current = navigator.geolocation.watchPosition(
       pos => {
-        const acc = Math.round(pos.coords.accuracy || 0)
-        onPick({ lat: pos.coords.latitude, lng: pos.coords.longitude })
-        if (acc > 150) {
-          const accText = acc >= 1000 ? `±${(acc / 1000).toFixed(1)} km` : `±${acc} m`
-          setGpsWarning(`Browser returned an approximate network location (${accText}). Laptops use ISP IP routing (often showing Lagos instead of your city). Search your street address or click your exact building on the map.`)
+        const acc = pos.coords.accuracy || 9999
+        if (acc < bestAcc) {
+          bestAcc = acc
+          onPick({ lat: pos.coords.latitude, lng: pos.coords.longitude })
+          if (map) {
+            if (accCircleRef.current) accCircleRef.current.remove()
+            if (acc > 30) {
+              accCircleRef.current = L.circle([pos.coords.latitude, pos.coords.longitude], {
+                radius: Math.min(acc, 5000),
+                color: '#b86b3f',
+                weight: 1,
+                dashArray: '4 4',
+                fillColor: '#b86b3f',
+                fillOpacity: 0.08,
+              }).addTo(map)
+            }
+          }
+          const fmtAcc = acc >= 1000 ? `±${(acc / 1000).toFixed(1)} km` : `±${Math.round(acc)} m`
+          setGpsNote({ tone: acc <= 30 ? 'ok' : 'warn', text: `Refining live location… best so far ${fmtAcc}` })
+          if (acc <= 25) finalize(acc)
         }
       },
-      () => setSearchError('Location permission denied. Search your address or click on the map.'),
+      () => {
+        stopWatch()
+        setGpsNote(null)
+        setSearchError('Location permission denied. Search your address or switch to Satellite and click your roof.')
+      },
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
     )
+
+    timerRef.current = window.setTimeout(() => finalize(bestAcc), 8000)
   }
 
   return (
@@ -146,14 +228,17 @@ export function SiteMapPicker({
           value={query}
           onChange={e => setQuery(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void searchAddress() } }}
-          placeholder="Search street, landmark, or city (e.g. Ring Road, Ibadan)"
+          placeholder="Search street, landmark, or city"
           aria-label="Search site address"
         />
         <button type="button" className="wk-btn wk-ghost" disabled={searching} onClick={() => void searchAddress()}>
           {searching ? <LoaderCircle size={15} className="spin" /> : <Search size={15} />} Search
         </button>
-        <button type="button" className="wk-btn wk-ghost" onClick={useDeviceGps}>
-          <MapPin size={15} /> My GPS
+        <button type="button" className="wk-btn wk-ghost" disabled={locating} onClick={useDeviceGps}>
+          {locating ? <LoaderCircle size={15} className="spin" /> : <MapPin size={15} />} {locating ? 'Locating…' : 'My GPS'}
+        </button>
+        <button type="button" className="wk-btn wk-ghost" onClick={() => setSatellite(s => !s)} title="Toggle Satellite view">
+          <Layers size={15} /> {satellite ? 'Street' : 'Satellite'}
         </button>
       </div>
 
@@ -164,8 +249,10 @@ export function SiteMapPicker({
               type="button"
               key={`${item.lat}-${item.lon}-${i}`}
               onClick={() => {
+                stopWatch()
                 setResults([])
-                setGpsWarning('')
+                setGpsNote(null)
+                if (accCircleRef.current) { accCircleRef.current.remove(); accCircleRef.current = null }
                 onPick({ lat: Number(item.lat), lng: Number(item.lon), address: item.display_name })
               }}
             >
@@ -176,10 +263,14 @@ export function SiteMapPicker({
       )}
 
       {searchError && <p className="wk-msg wk-msg-bad" style={{ margin: 0 }}>{searchError}</p>}
-      {gpsWarning && <div className="map-accuracy-note">{gpsWarning}</div>}
+      {gpsNote && (
+        <div className={gpsNote.tone === 'ok' ? 'map-ok-note' : 'map-accuracy-note'}>
+          {gpsNote.text}
+        </div>
+      )}
 
       <div ref={containerRef} className="map-canvas" aria-label="Site geofence map" />
-      <p className="wk-hint">Click anywhere on the map to drop your site pin. The green circle shows your geofence radius ({Math.min(5000, Math.max(25, Number(radius) || 100))} m).</p>
+      <p className="wk-hint">Click anywhere on the map to drop your site pin. Switch to <b>Satellite</b> to see your exact roof. Green circle = geofence ({Math.min(5000, Math.max(25, Number(radius) || 100))} m).</p>
     </div>
   )
 }
