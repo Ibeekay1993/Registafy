@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { neon } from '@neondatabase/serverless'
 import { getAccessConfigError, getConfig, json, verifyIdentity, type VerifiedIdentity } from '../lib/auth.mts'
 import { getVerifier } from '../lib/evidence.mts'
@@ -49,6 +50,7 @@ export default async function handler(request: Request): Promise<Response> {
   const faceCaptureSha256 = typeof body.faceCaptureSha256 === 'string' && SHA256.test(body.faceCaptureSha256.trim())
     ? body.faceCaptureSha256.trim().toLowerCase()
     : null
+  const browserToken = typeof body.browserToken === 'string' ? body.browserToken.trim() : ''
 
   if (!UUID.test(organizationId) || !UUID.test(idempotencyKey) || (deviceId !== null && !UUID.test(deviceId))
       || !EVENT_TYPES.includes(eventType) || !SOURCES.includes(source)) {
@@ -65,6 +67,66 @@ export default async function handler(request: Request): Promise<Response> {
 
   try {
     const sql = neon(config.databaseUrl)
+
+    // Enforce org-level check-in security rules (proof requirement, geofence requirement, shared-browser lock).
+    if (eventType === 'clock_in' || eventType === 'clock_out') {
+      try {
+        const policyRows = await sql.transaction([
+          sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+          sql`select app.get_checkin_policy(${organizationId}::uuid) as r`,
+        ])
+        const policy = (policyRows[1] as Array<{ r: { proof_policy?: string; require_site_geofence?: boolean; block_shared_browser?: boolean; has_default_site?: boolean } }>)[0]?.r
+        if (policy) {
+          if (policy.require_site_geofence && !policy.has_default_site) {
+            return json({ ok: false, error: 'Your organisation has not set a site boundary yet. Ask your admin to link a Default site in Roster.' }, 400)
+          }
+          if (policy.proof_policy === 'biometric') {
+            if (!biometricVerificationId) {
+              return json({ ok: false, error: 'Verify your fingerprint or Face ID before clocking in.' }, 400)
+            }
+            const validRows = await sql.transaction([
+              sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+              sql`select app.check_biometric_verification_valid(${organizationId}::uuid, ${biometricVerificationId}::uuid) as ok`,
+            ])
+            if (!(validRows[1] as Array<{ ok: boolean }>)[0]?.ok) {
+              return json({ ok: false, error: 'Fingerprint or Face ID verification expired. Verify again.' }, 400)
+            }
+          } else if (policy.proof_policy === 'any') {
+            let hasBio = false
+            if (biometricVerificationId) {
+              const validRows = await sql.transaction([
+                sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+                sql`select app.check_biometric_verification_valid(${organizationId}::uuid, ${biometricVerificationId}::uuid) as ok`,
+              ])
+              hasBio = Boolean((validRows[1] as Array<{ ok: boolean }>)[0]?.ok)
+            }
+            if (!hasBio && !faceCaptureSha256) {
+              return json({ ok: false, error: 'Complete Fingerprint / Face ID verification or capture a live face photo before clocking in.' }, 400)
+            }
+          }
+          if (policy.block_shared_browser && (source === 'web' || source === 'pwa')) {
+            if (browserToken.length < 24 || browserToken.length > 256) {
+              return json({ ok: false, error: 'Refresh this page so your device can be checked, then try again.' }, 400)
+            }
+            const browserHash = createHash('sha256').update(`registafy-browser:${browserToken}`).digest('hex')
+            const claimRows = await sql.transaction([
+              sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+              sql`select app.check_and_claim_browser(${organizationId}::uuid, ${browserHash}) as r`,
+            ])
+            const claim = (claimRows[1] as Array<{ r: { allowed?: boolean; reason?: string } }>)[0]?.r
+            if (claim && claim.allowed === false) {
+              return json({
+                ok: false,
+                error: 'This phone or browser was already used by another employee today. Each worker must clock in from their own device.',
+              }, 403)
+            }
+          }
+        }
+      } catch {
+        // Older schema without migration 031: continue gracefully to core check.
+      }
+    }
+
     const result = await sql.transaction([
       sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
       sql`select app.record_attendance_event(

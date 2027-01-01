@@ -209,6 +209,7 @@ function Msg({ msg }: { msg: { ok: boolean; text: string } | null }) {
 /* ---------------- Overview ---------------- */
 function Overview({ ctx, go, orgSlug }: { ctx: Ctx; go: (p: PageId) => void; orgSlug?: string }) {
   const { data, error, loading, reload } = useLoad(ctx, 'overview')
+  const policy = useLoad<{ has_default_site?: boolean; require_site_geofence?: boolean }>(ctx, 'checkinPolicy')
   const act = useAction(ctx, reload)
   const [copiedLink, setCopiedLink] = useState(false)
   const slug = orgSlug || data?.organization?.slug || ''
@@ -235,6 +236,17 @@ function Overview({ ctx, go, orgSlug }: { ctx: Ctx; go: (p: PageId) => void; org
   return (
     <>
       <State loading={loading} error={error} />
+      {data && policy.data && !policy.data.has_default_site && MANAGE_PEOPLE.includes(ctx.role) && (
+        <div className="face-prompt-banner" role="status">
+          <div>
+            <b>Geofence not active yet</b>
+            <span>Add your office location in Sites and set it as Default site in Roster to block off-site clock-ins.</span>
+          </div>
+          <button type="button" className="wk-btn wk-small" onClick={() => go('sites')}>
+            <MapPin size={14} /> Set up site
+          </button>
+        </div>
+      )}
       {data && (
         <>
           {(data.organization.status === 'pending' || data.organization.status === 'trial') && ctx.role === 'owner' && (
@@ -873,6 +885,61 @@ const PRESETS: [string, string, string][] = [
   ['8–2 pm', '08:00', '14:00'],
 ]
 
+function CheckinSecurityCard({ ctx }: { ctx: Ctx }) {
+  const policy = useLoad<{ proof_policy: 'off' | 'any' | 'biometric'; require_site_geofence: boolean; block_shared_browser: boolean; has_default_site: boolean }>(ctx, 'checkinPolicy')
+  const save = useAction(ctx, () => void policy.reload())
+  const [proof, setProof] = useState<'off' | 'any' | 'biometric'>('any')
+  const [reqSite, setReqSite] = useState(false)
+  const [blockShared, setBlockShared] = useState(true)
+
+  useEffect(() => {
+    if (!policy.data) return
+    setProof(policy.data.proof_policy || 'any')
+    setReqSite(policy.data.require_site_geofence === true)
+    setBlockShared(policy.data.block_shared_browser !== false)
+  }, [policy.data])
+
+  return (
+    <Card title="Check-in security rules">
+      <p className="wk-hint" style={{ marginBottom: 14 }}>
+        Control what employees must pass before clocking in and stop one phone or browser from clocking in friends.
+      </p>
+      <form
+        className="wk-form"
+        onSubmit={e => {
+          e.preventDefault()
+          void save.run('saveCheckinPolicy', { proofPolicy: proof, requireSiteGeofence: reqSite, blockSharedBrowser: blockShared }, 'Security rules saved')
+        }}
+      >
+        <Field label="Proof required before clock-in">
+          <CustomSelect
+            value={proof}
+            onChange={v => setProof(v as 'off' | 'any' | 'biometric')}
+            ariaLabel="Proof required before clock-in"
+            options={[
+              { value: 'any', label: 'Fingerprint / Face ID or live photo (Recommended)' },
+              { value: 'biometric', label: 'Fingerprint / Face ID only (Strictest)' },
+              { value: 'off', label: 'Optional (testing / laptops without camera)' },
+            ]}
+          />
+        </Field>
+        <label className="bio-consent" style={{ gridColumn: '1 / -1' }}>
+          <input type="checkbox" checked={blockShared} onChange={e => setBlockShared(e.target.checked)} />
+          <span><b>Anti-buddy-punching lock:</b> block one phone/browser from clocking in two different employees within 20 hours.</span>
+        </label>
+        <label className="bio-consent" style={{ gridColumn: '1 / -1' }}>
+          <input type="checkbox" checked={reqSite} onChange={e => setReqSite(e.target.checked)} />
+          <span><b>Require site geofence:</b> block clock-ins until a Default site boundary is active above.{policy.data && !policy.data.has_default_site ? ' (No Default site linked yet.)' : ''}</span>
+        </label>
+        <div className="wk-actions">
+          <button className="wk-btn" disabled={save.busy}>Save security rules</button>
+        </div>
+      </form>
+      <Msg msg={save.msg} />
+    </Card>
+  )
+}
+
 function Roster({ ctx }: { ctx: Ctx }) {
   const canShift = MANAGE_PEOPLE.includes(ctx.role)
   const canAssign = APPROVERS.includes(ctx.role)
@@ -1016,6 +1083,7 @@ function Roster({ ctx }: { ctx: Ctx }) {
           <Msg msg={saveDef.msg} />
         </Card>
       )}
+      {canShift && <CheckinSecurityCard ctx={ctx} />}
       {canShift && (
         <Card title="Custom shift template (optional)">
           <form className="wk-form wk-inline" onSubmit={e => { e.preventDefault(); void mkShift.run('createShift', { name: s.name, start: s.start, end: s.end, grace: Number(s.grace) }, 'Shift created').then(ok => ok && setS({ ...s, name: '' })) }}>
@@ -1532,11 +1600,29 @@ function Audit({ ctx }: { ctx: Ctx }) {
   )
 }
 
+function getOrCreateBrowserToken(): string {
+  const key = 'registafy_dev_tok_v1'
+  try {
+    const existing = localStorage.getItem(key)
+    if (existing && existing.length >= 24) return existing
+    const bytes = new Uint8Array(32)
+    crypto.getRandomValues(bytes)
+    let bin = ''
+    bytes.forEach(b => { bin += String.fromCharCode(b) })
+    const tok = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+    localStorage.setItem(key, tok)
+    return tok
+  } catch {
+    return ''
+  }
+}
+
 /* ---------------- Employee Today (Biometrics + Camera + GPS) ---------------- */
 function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
   const { data, error, loading, reload } = useLoad(ctx, 'myToday')
   const upcoming = useLoad<Row[]>(ctx, 'myUpcoming')
   const faceProfile = useLoad<{ enrolled: boolean; applicable?: boolean }>(ctx, 'myFaceProfile')
+  const policy = useLoad<{ proof_policy: 'off' | 'any' | 'biometric'; require_site_geofence: boolean; block_shared_browser: boolean; has_default_site: boolean }>(ctx, 'checkinPolicy')
   const [bioCount, setBioCount] = useState(0)
   const [bioSupported, setBioSupported] = useState(false)
   const [bioVer, setBioVer] = useState<{ verificationId: string; deviceLabel: string } | null>(null)
@@ -1554,6 +1640,13 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
   }, [ctx.token])
 
   const eventType: 'clock_in' | 'clock_out' = data?.clocked_in ? 'clock_out' : 'clock_in'
+  const proofMode = policy.data?.proof_policy ?? 'any'
+  const proofSatisfied = proofMode === 'off'
+    ? true
+    : proofMode === 'biometric'
+      ? Boolean(bioVer)
+      : Boolean(bioVer || faceCapture)
+  const siteBlocked = Boolean(policy.data?.require_site_geofence && !policy.data?.has_default_site)
 
   const runBiometric = async () => {
     setBioBusy(true); setResult(null)
@@ -1601,6 +1694,7 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
           offline: false,
           biometricVerificationId: bioVer?.verificationId ?? null,
           faceCaptureSha256: faceCapture?.sha256 ?? null,
+          browserToken: getOrCreateBrowserToken(),
         }),
       })
       const out = await response.json().catch(() => ({})) as Row
@@ -1689,7 +1783,7 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
                 {bioBusy ? <LoaderCircle size={16} className="spin" /> : bioVer ? <CheckCircle2 size={16} /> : <Fingerprint size={16} />}
                 <span>
                   <b>{bioVer ? 'Biometric verified' : bioCount > 0 ? 'Verify fingerprint / Face ID' : 'Set up fingerprint / Face ID'}</b>
-                  <small>{bioVer ? bioVer.deviceLabel : bioSupported ? 'Device sensor' : 'Unsupported on this browser'}</small>
+                  <small>{bioVer ? bioVer.deviceLabel : bioSupported ? (proofMode === 'biometric' ? 'Required' : proofMode === 'any' ? 'Required (or take photo)' : 'Optional device sensor') : 'Unsupported on this browser'}</small>
                 </span>
               </button>
 
@@ -1701,12 +1795,27 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
                 {faceCapture ? <CheckCircle2 size={16} /> : <Camera size={16} />}
                 <span>
                   <b>{faceCapture ? 'Face photo attached' : 'Capture face photo'}</b>
-                  <small>{faceCapture ? `Hash ${faceCapture.sha256.slice(0, 8)}` : 'Optional camera check'}</small>
+                  <small>{faceCapture ? `Hash ${faceCapture.sha256.slice(0, 8)}` : proofMode === 'any' ? 'Required (or use fingerprint)' : 'Optional camera check'}</small>
                 </span>
               </button>
             </div>
 
-            <button className="wk-btn wk-clock-btn" disabled={busy || !data.shift} onClick={() => void clock()}>
+            {!proofSatisfied && (
+              <p className="wk-hint" style={{ margin: 0 }}>
+                {proofMode === 'biometric'
+                  ? 'Verify your fingerprint or Face ID above to enable clock-in.'
+                  : 'Complete Fingerprint / Face ID or take a live face photo above to enable clock-in.'}
+              </p>
+            )}
+            {policy.data && !policy.data.has_default_site && (
+              <p className="wk-msg wk-msg-warn" style={{ margin: 0 }}>
+                {siteBlocked
+                  ? 'Your organisation has not set a site boundary yet. Clock-in is paused until a Default site is linked in Roster.'
+                  : 'No site geofence linked yet — GPS location is recorded, and your admin can link a Default site in Roster to block off-site check-ins.'}
+              </p>
+            )}
+
+            <button className="wk-btn wk-clock-btn" disabled={busy || !data.shift || !proofSatisfied || siteBlocked} onClick={() => void clock()}>
               {busy ? <LoaderCircle size={18} className="spin" /> : <ShieldCheck size={18} />}
               {eventType === 'clock_in' ? 'Clock in' : 'Clock out'}
             </button>

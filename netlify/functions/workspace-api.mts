@@ -218,6 +218,11 @@ const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> 
   toggleSiteStatus: (sql, o, p) => sql`select app.toggle_site_status(${o}::uuid, ${uuid(p.siteId)}::uuid, ${text(p.status, 6, 10)}) as r`,
   shifts: (sql, o) => sql`select app.list_shifts(${o}::uuid) as r`,
   defaultSchedule: (sql, o) => sql`select app.get_default_schedule(${o}::uuid) as r`,
+  checkinPolicy: (sql, o) => sql`select app.get_checkin_policy(${o}::uuid) as r`,
+  saveCheckinPolicy: (sql, o, p) => {
+    const proof = typeof p.proofPolicy === 'string' && ['off', 'any', 'biometric'].includes(p.proofPolicy) ? p.proofPolicy : 'any'
+    return sql`select app.save_checkin_policy(${o}::uuid, ${proof}, ${p.requireSiteGeofence === true}, ${p.blockSharedBrowser !== false}) as r`
+  },
   saveDefaultSchedule: (sql, o, p) => {
     const days = Array.isArray(p.workDays) ? p.workDays.map(d => int(d, 1, 7)) : [1, 2, 3, 4, 5]
     const siteId = p.siteId ? uuid(p.siteId) : null
