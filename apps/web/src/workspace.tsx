@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import { BiometricsPanel, CameraFaceCapture, enrollBiometric, isPlatformBiometricSupported, listBiometrics, verifyBiometric } from './biometrics'
 import { CustomSelect } from './components/CustomSelect'
+import { InstallAppButton } from './components/InstallAppButton'
 
 const SiteMapPicker = lazy(() => import('./components/SiteMapPicker').then(m => ({ default: m.SiteMapPicker })))
 
@@ -1735,6 +1736,7 @@ export function WorkspaceApp({
           <b>{orgName}</b>
           <span>{ROLE_NAME[role]}</span>
           <small>{email}</small>
+          <InstallAppButton />
           <button onClick={onSignOut} disabled={busy}>
             <LogOut size={14} /> Sign out
           </button>
