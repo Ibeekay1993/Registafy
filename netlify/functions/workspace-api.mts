@@ -108,7 +108,7 @@ ${codeHtml}
       return res.ok
     } catch { return false }
   }
-  const resendKey = process.env.RESEND_API_KEY?.trim()
+  const resendKey = process.env.RESEND_API_KEY?.trim() || process.env.registafy_key?.trim()
   if (resendKey && fromEmail) {
     try {
       const res = await fetch('https://api.resend.com/emails', {
