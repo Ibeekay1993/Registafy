@@ -136,22 +136,49 @@ export function SiteMapPicker({
     }
   }, [hasCoords, parsedLat, parsedLng, radius])
 
+  const parseCoordinatesOrMapsLink = (input: string): { lat: number; lng: number } | null => {
+    const s = input.trim()
+    // Match Google Maps !3dLAT!4dLNG (exact dropped pin)
+    const pin3d = s.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/)
+    if (pin3d) return { lat: Number(pin3d[1]), lng: Number(pin3d[2]) }
+    // Match @LAT,LNG or ?q=LAT,LNG or ?ll=LAT,LNG
+    const atMatch = s.match(/(?:@|[?&](?:q|ll|destination)=)(-?\d{1,2}\.\d+)[,\s]+(-?\d{1,3}\.\d+)/)
+    if (atMatch) return { lat: Number(atMatch[1]), lng: Number(atMatch[2]) }
+    // Match raw pasted coordinates: "7.147502, 3.361932"
+    const raw = s.match(/^(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)$/)
+    if (raw) {
+      const lat = Number(raw[1])
+      const lng = Number(raw[2])
+      if (lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) return { lat, lng }
+    }
+    return null
+  }
+
   const searchAddress = async () => {
     const q = query.trim()
     if (q.length < 3) return
-    setSearching(true); setSearchError(''); setResults([])
+    setSearchError(''); setResults([])
+    const parsed = parseCoordinatesOrMapsLink(q)
+    if (parsed) {
+      stopWatch()
+      setGpsNote({ tone: 'ok', text: `Pin placed at ${parsed.lat.toFixed(6)}, ${parsed.lng.toFixed(6)}. Switch to Satellite to double-check the roof.` })
+      if (accCircleRef.current) { accCircleRef.current.remove(); accCircleRef.current = null }
+      onPick({ lat: parsed.lat, lng: parsed.lng })
+      return
+    }
+    setSearching(true)
     try {
       const url = `https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(q)}`
       const res = await fetch(url, { headers: { Accept: 'application/json' } })
       if (!res.ok) throw new Error('Search failed')
       const data = await res.json() as GeoResult[]
       if (!Array.isArray(data) || data.length === 0) {
-        setSearchError('No matching address found. Switch to Satellite and click your building directly.')
+        setSearchError('No matching address found. Paste a Google Maps link or coordinates, or switch to Satellite and click your building.')
       } else {
         setResults(data)
       }
     } catch {
-      setSearchError('Address search is unavailable right now. Click directly on the map instead.')
+      setSearchError('Address search is unavailable right now. Paste coordinates/Google Maps link or click on the map.')
     } finally {
       setSearching(false)
     }
@@ -228,7 +255,7 @@ export function SiteMapPicker({
           value={query}
           onChange={e => setQuery(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void searchAddress() } }}
-          placeholder="Search street, landmark, or city"
+          placeholder="Search address, paste Google Maps link, or lat, lng"
           aria-label="Search site address"
         />
         <button type="button" className="wk-btn wk-ghost" disabled={searching} onClick={() => void searchAddress()}>
