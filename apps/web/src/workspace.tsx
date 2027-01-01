@@ -792,32 +792,88 @@ function Devices({ ctx }: { ctx: Ctx }) {
 /* ---------------- Sites ---------------- */
 function Sites({ ctx }: { ctx: Ctx }) {
   const { data, error, loading, reload } = useLoad<Row[]>(ctx, 'sites')
-  const act = useAction(ctx, () => void reload())
+  const defSched = useLoad<Row | null>(ctx, 'defaultSchedule')
+  const act = useAction(ctx, () => {
+    clearOrgCache(ctx.organizationId)
+    void reload()
+    void defSched.reload()
+  })
   const canManage = MANAGE_PEOPLE.includes(ctx.role)
   const [f, setF] = useState({ name: '', address: '', latitude: '', longitude: '', radius: '100', accuracyLimit: '50' })
+  const [makeDefault, setMakeDefault] = useState(true)
+  const [localMsg, setLocalMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const currentDefaultId = defSched.data?.site_id || ''
+
+  const linkAsDefault = async (siteId: string) => {
+    const s = defSched.data
+    await act.run(
+      'saveDefaultSchedule',
+      {
+        enabled: s?.enabled !== false,
+        name: s?.name || 'Standard hours',
+        siteId,
+        start: s?.start || '08:00',
+        end: s?.end || '17:00',
+        workDays: Array.isArray(s?.work_days) && s.work_days.length ? s.work_days : [1, 2, 3, 4, 5],
+        grace: typeof s?.grace === 'number' ? s.grace : 10,
+      },
+      'Default site updated — GPS geofencing is now active',
+    )
+  }
+
   const submit = async (e: FormEvent) => {
     e.preventDefault()
-    if (await act.run('createSite', {
-      name: f.name,
-      address: f.address || null,
-      latitude: Number(f.latitude),
-      longitude: Number(f.longitude),
-      radius: Number(f.radius),
-      accuracyLimit: Number(f.accuracyLimit),
-    }, 'Site added')) {
+    setLocalMsg(null)
+    try {
+      const created = await api<{ id?: string } | string>(ctx, 'createSite', {
+        name: f.name,
+        address: f.address || null,
+        latitude: Number(f.latitude),
+        longitude: Number(f.longitude),
+        radius: Number(f.radius),
+        accuracyLimit: Number(f.accuracyLimit),
+      })
+      const createdId = typeof created === 'string' ? created : created?.id
+      if (makeDefault && createdId) {
+        await linkAsDefault(createdId)
+      } else {
+        clearOrgCache(ctx.organizationId)
+        await reload()
+        setLocalMsg({ ok: true, text: 'Site added.' })
+      }
       setF({ name: '', address: '', latitude: '', longitude: '', radius: '100', accuracyLimit: '50' })
+    } catch (err) {
+      setLocalMsg({ ok: false, text: err instanceof Error ? err.message : 'Could not save site. Check coordinates and try again.' })
     }
   }
 
   return (
     <>
       {canManage && (
-        <Card title="Add site">
+        <Card
+          title="Add office location & geofence"
+          action={
+            <a
+              className="wk-btn wk-ghost wk-small"
+              href="https://www.google.com/maps"
+              target="_blank"
+              rel="noreferrer"
+              style={{ textDecoration: 'none' }}
+            >
+              Open Google Maps
+            </a>
+          }
+        >
+          <ol className="install-steps" style={{ marginBottom: 14 }}>
+            <li><b>On a laptop (most accurate):</b> click <b>Open Google Maps</b>, right-click your exact building, click the coordinates to copy, and paste them into the map search box below — or search your street, switch to <b>Satellite</b>, and click your roof. <i>(On a phone at your gate, tap <b>My GPS</b>.)</i></li>
+            <li>Adjust <b>Radius (m)</b> so the blue circle covers your office and gate (100 m is a good start).</li>
+            <li>Keep <b>Set as Default site</b> checked below so geofencing turns on immediately.</li>
+          </ol>
           <form className="wk-form" onSubmit={e => void submit(e)}>
-            <Field label="Name"><input required value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="Ibadan HQ" /></Field>
+            <Field label="Name"><input required value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="Main office" /></Field>
             <Field label="Address"><input value={f.address} onChange={e => setF({ ...f, address: e.target.value })} placeholder="Street, area, city" /></Field>
-            <Field label="Latitude"><input required inputMode="decimal" value={f.latitude} onChange={e => setF({ ...f, latitude: e.target.value })} placeholder="7.377500" /></Field>
-            <Field label="Longitude"><input required inputMode="decimal" value={f.longitude} onChange={e => setF({ ...f, longitude: e.target.value })} placeholder="3.947000" /></Field>
+            <Field label="Latitude"><input required inputMode="decimal" value={f.latitude} onChange={e => setF({ ...f, latitude: e.target.value })} placeholder="e.g. 7.377500" /></Field>
+            <Field label="Longitude"><input required inputMode="decimal" value={f.longitude} onChange={e => setF({ ...f, longitude: e.target.value })} placeholder="e.g. 3.947000" /></Field>
             <Field label="Radius (m)"><input required type="number" min={25} max={5000} value={f.radius} onChange={e => setF({ ...f, radius: e.target.value })} /></Field>
             <Field label="Max GPS error (m)"><input required type="number" min={5} max={500} value={f.accuracyLimit} onChange={e => setF({ ...f, accuracyLimit: e.target.value })} /></Field>
             <Suspense fallback={<SkeletonRows rows={4} />}>
@@ -833,11 +889,15 @@ function Sites({ ctx }: { ctx: Ctx }) {
                 }))}
               />
             </Suspense>
+            <label className="bio-consent" style={{ gridColumn: '1 / -1' }}>
+              <input type="checkbox" checked={makeDefault} onChange={e => setMakeDefault(e.target.checked)} />
+              <span><b>Set as Default site for Standard hours</b> (activates GPS geofencing right away)</span>
+            </label>
             <div className="wk-actions">
-              <button className="wk-btn" disabled={act.busy}>Add site</button>
+              <button className="wk-btn" disabled={act.busy}>Save site & activate geofence</button>
             </div>
           </form>
-          <Msg msg={act.msg} />
+          <Msg msg={localMsg ?? act.msg} />
         </Card>
       )}
       <Card title="Sites">
@@ -847,26 +907,43 @@ function Sites({ ctx }: { ctx: Ctx }) {
             <table className="wk-table">
               <thead><tr><th>Name</th><th>Address</th><th>Radius</th><th>GPS limit</th><th>Status</th>{canManage && <th />}</tr></thead>
               <tbody>
-                {data.map(s => (
-                  <tr key={s.id}>
-                    <td>{s.name}</td>
-                    <td>{s.address ?? ''}</td>
-                    <td className="mono">{s.radius_m ? `${s.radius_m} m` : s.polygon ? 'Polygon' : 'Not set'}</td>
-                    <td className="mono">±{s.accuracy_limit_m} m</td>
-                    <td><Chip value={s.status} /></td>
-                    {canManage && (
-                      <td className="wk-align-right">
-                        <button
-                          className="wk-btn wk-ghost wk-small"
-                          disabled={act.busy}
-                          onClick={() => void act.run('toggleSiteStatus', { siteId: s.id, status: s.status === 'active' ? 'inactive' : 'active' }, 'Site updated')}
-                        >
-                          {s.status === 'active' ? 'Disable' : 'Enable'}
-                        </button>
+                {data.map(s => {
+                  const isDefault = s.id === currentDefaultId
+                  return (
+                    <tr key={s.id}>
+                      <td>
+                        {s.name}
+                        {isDefault && <span className="wk-chip wk-ok" style={{ marginLeft: 8 }}>Default</span>}
                       </td>
-                    )}
-                  </tr>
-                ))}
+                      <td>{s.address ?? ''}</td>
+                      <td className="mono">{s.radius_m ? `${s.radius_m} m` : s.polygon ? 'Polygon' : 'Not set'}</td>
+                      <td className="mono">±{s.accuracy_limit_m} m</td>
+                      <td><Chip value={s.status} /></td>
+                      {canManage && (
+                        <td className="wk-align-right">
+                          <div className="wk-btn-row">
+                            {s.status === 'active' && !isDefault && (
+                              <button
+                                className="wk-btn wk-ghost wk-small"
+                                disabled={act.busy}
+                                onClick={() => void linkAsDefault(s.id)}
+                              >
+                                Set as default
+                              </button>
+                            )}
+                            <button
+                              className="wk-btn wk-ghost wk-small"
+                              disabled={act.busy}
+                              onClick={() => void act.run('toggleSiteStatus', { siteId: s.id, status: s.status === 'active' ? 'inactive' : 'active' }, 'Site updated')}
+                            >
+                              {s.status === 'active' ? 'Disable' : 'Enable'}
+                            </button>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>
