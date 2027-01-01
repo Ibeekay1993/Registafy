@@ -23,8 +23,47 @@ import {
 } from './auth-client'
 import type { Role } from './workspace'
 import { CustomSelect } from './components/CustomSelect'
+import { FullPageLoader } from './components/LoadingState'
 
-const WorkspaceApp = lazy(() => import('./workspace').then(m => ({ default: m.WorkspaceApp })))
+let workspaceModulePromise: Promise<{ default: typeof import('./workspace').WorkspaceApp }> | null = null
+function preloadWorkspace() {
+  if (!workspaceModulePromise) {
+    workspaceModulePromise = import('./workspace').then(m => ({ default: m.WorkspaceApp }))
+  }
+  return workspaceModulePromise
+}
+const WorkspaceApp = lazy(preloadWorkspace)
+
+const ACCESS_CACHE_PREFIX = 'registafy_access_v1:'
+const ACCESS_CACHE_TTL_MS = 5 * 60 * 1000
+
+function readCachedAccess(orgId: string, path: string): { membership: Membership; email: string } | null {
+  try {
+    const raw = sessionStorage.getItem(ACCESS_CACHE_PREFIX + orgId)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { membership?: Membership; email?: string; ts?: number }
+    if (!parsed.membership || !parsed.ts || Date.now() - parsed.ts > ACCESS_CACHE_TTL_MS) return null
+    if (parsed.membership.dashboardPath !== path) return null
+    return { membership: parsed.membership, email: parsed.email || '' }
+  } catch {
+    return null
+  }
+}
+
+function writeCachedAccess(orgId: string, membership: Membership, email: string) {
+  try {
+    sessionStorage.setItem(ACCESS_CACHE_PREFIX + orgId, JSON.stringify({ membership, email, ts: Date.now() }))
+  } catch { /* ignore storage quota */ }
+}
+
+function clearCachedAccess() {
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const k = sessionStorage.key(i)
+      if (k && k.startsWith(ACCESS_CACHE_PREFIX)) sessionStorage.removeItem(k)
+    }
+  } catch { /* ignore */ }
+}
 
 type AuthSession = { user: { id: string; name?: string | null; email?: string | null } }
 type Portal = 'workspace' | 'employee'
@@ -664,18 +703,18 @@ function AcceptInvitePage() {
   }
 
   const handleSignOut = async () => {
+    clearCachedAccess()
     await authClient?.signOut()
     setSessionEmail(null)
   }
 
+  if (loading) return <FullPageLoader label="Checking invitation" />
   return (
     <div className="page">
       <EntryHeader />
       <main className="auth-wrap">
         <section className="auth-card">
-          {loading ? (
-            <div className="loading-row"><LoaderCircle size={16} className="spin" /> Checking invitation</div>
-          ) : !preview ? (
+          {!preview ? (
             <>
               <div className="auth-card-head">
                 <span className="portal-row-icon"><CircleUserRound size={18} strokeWidth={1.6} /></span>
@@ -916,6 +955,7 @@ function WorkspaceCreatePage() {
     }
   }
 
+  if (checking) return <FullPageLoader label="Opening workspace setup" />
   return (
     <div className="page">
       <EntryHeader />
@@ -927,9 +967,7 @@ function WorkspaceCreatePage() {
             <p className="muted">Starts active on the Free plan — no card required</p>
           </div>
 
-          {checking ? (
-            <div className="loading-row"><LoaderCircle size={16} className="spin" /> Checking session</div>
-          ) : !signedIn ? (
+          {!signedIn ? (
             <div className="auth-state-box">
               <p>Sign in with a verified email to create your organisation workspace.</p>
               <div className="auth-btn-stack">
@@ -1091,6 +1129,7 @@ function LoginPage({ portal }: { portal: Portal }) {
         setSession(next)
         const token = sess?.access_token
         if (next && token) {
+          void preloadWorkspace()
           await loadMemberships(token, next.user.id)
         }
       } catch {
@@ -1181,6 +1220,7 @@ function LoginPage({ portal }: { portal: Portal }) {
     if (!authClient) return
     setSubmitting(true)
     try {
+      clearCachedAccess()
       await authClient.signOut()
       setSession(null)
       setServerVerified(false)
@@ -1191,6 +1231,7 @@ function LoginPage({ portal }: { portal: Portal }) {
     }
   }
 
+  if (loading) return <FullPageLoader label="Opening Registafy" />
   return (
     <div className="page">
       <EntryHeader />
@@ -1204,9 +1245,7 @@ function LoginPage({ portal }: { portal: Portal }) {
             </p>
           </div>
 
-          {loading ? (
-            <div className="loading-row"><LoaderCircle size={16} className="spin" /> Checking session</div>
-          ) : session ? (
+          {session ? (
             <div className="session-body">
               <div className="status-row">
                 <span className={`dot ${serverVerified ? 'dot-ok' : 'dot-warn'}`} />
@@ -1359,31 +1398,34 @@ function LoginPage({ portal }: { portal: Portal }) {
 }
 
 function DashboardPage() {
-  const [status, setStatus] = useState<'checking' | 'allowed' | 'denied'>('checking')
-  const [membership, setMembership] = useState<Membership | null>(null)
-  const [userEmail, setUserEmail] = useState('')
-  const [token, setToken] = useState('')
-  const [message, setMessage] = useState('Verifying access')
-  const [busy, setBusy] = useState(false)
   const path = window.location.pathname.replace(/\/+$/, '') || '/'
   const organizationId = new URLSearchParams(window.location.search).get('organizationId') || ''
   const isEmployeeRoute = path === '/employee/home'
+  const cached = useMemo(() => (organizationId ? readCachedAccess(organizationId, path) : null), [organizationId, path])
+  const [status, setStatus] = useState<'checking' | 'allowed' | 'denied'>(() => (cached ? 'allowed' : 'checking'))
+  const [membership, setMembership] = useState<Membership | null>(() => cached?.membership ?? null)
+  const [userEmail, setUserEmail] = useState(() => cached?.email ?? '')
+  const [token, setToken] = useState('')
+  const [message, setMessage] = useState('Opening Registafy')
+  const [busy, setBusy] = useState(false)
 
   useEffect(() => {
     let active = true
+    // Preload workspace JS chunk IN PARALLEL with session + access check (kills the serial spinner waterfall).
+    void preloadWorkspace()
     const verify = async () => {
       if (!authClient || !organizationId) {
         if (active) { setStatus('denied'); setMessage('Select an organisation to continue.') }
         return
       }
       try {
-        // Single session read + single server call (portal-access verifies JWT + membership atomically).
         const sessionResult = await authClient.getSession()
         const sess = sessionResult.data?.session
         const accessToken = sess?.access_token
         const user = sess?.user
         if (!accessToken || !user) throw new Error('Sign in required.')
         const portal = isEmployeeRoute ? 'employee' : 'workspace'
+        if (active && cached) setToken(accessToken)
         const accessResponse = await fetch(`/api/portal-access?portal=${portal}&organizationId=${encodeURIComponent(organizationId)}`, {
           headers: { Authorization: `Bearer ${accessToken}` }, cache: 'no-store',
         })
@@ -1396,6 +1438,7 @@ function DashboardPage() {
         if (!['active', 'trial'].includes(matched.organization_status) && matched.member_role !== 'owner') {
           throw new Error('Workspace is pending activation by the owner.')
         }
+        writeCachedAccess(organizationId, matched, user.email || '')
         if (active) {
           setMembership(matched)
           setToken(accessToken)
@@ -1403,23 +1446,25 @@ function DashboardPage() {
           setStatus('allowed')
         }
       } catch (err) {
+        clearCachedAccess()
         if (active) { setStatus('denied'); setMessage(err instanceof Error ? err.message : 'Access denied.') }
       }
     }
     void verify()
     return () => { active = false }
-  }, [organizationId, path, isEmployeeRoute])
+  }, [organizationId, path, isEmployeeRoute, cached])
 
   const signOut = async () => {
     if (!authClient) return
     setBusy(true)
+    clearCachedAccess()
     try { await authClient.signOut(); navigate(isEmployeeRoute ? '/employee' : '/workspace') }
     finally { setBusy(false) }
   }
 
   if (status === 'allowed' && membership) {
     return (
-      <Suspense fallback={<div className="page" style={{ display: 'grid', placeItems: 'center' }}><div className="loading-row"><LoaderCircle size={16} className="spin" /> Opening workspace</div></div>}>
+      <Suspense fallback={<FullPageLoader label="Opening Registafy" />}>
         <WorkspaceApp
           token={token}
           organizationId={organizationId}
@@ -1433,22 +1478,22 @@ function DashboardPage() {
     )
   }
 
+  if (status === 'checking') {
+    return <FullPageLoader label={message} />
+  }
+
   return (
     <div className="page">
       <EntryHeader />
       <main className="auth-wrap">
         <section className="auth-card">
-          {status === 'checking' ? (
-            <div className="loading-row"><LoaderCircle size={16} className="spin" /> {message}</div>
-          ) : (
-            <div className="auth-state-box">
-              <h1>Access denied</h1>
-              <p>{message}</p>
-              <button className="btn-primary full" onClick={() => navigate(isEmployeeRoute ? '/employee' : '/workspace')}>
-                Return to sign in
-              </button>
-            </div>
-          )}
+          <div className="auth-state-box">
+            <h1>Access denied</h1>
+            <p>{message}</p>
+            <button className="btn-primary full" onClick={() => navigate(isEmployeeRoute ? '/employee' : '/workspace')}>
+              Return to sign in
+            </button>
+          </div>
         </section>
       </main>
       <Footer />

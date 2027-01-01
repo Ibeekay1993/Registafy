@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Camera, CheckCircle2, Fingerprint, LoaderCircle, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react'
+import { SkeletonRows } from './components/LoadingState'
 
 export type BiometricCredential = {
   id: string
@@ -378,7 +379,7 @@ export function BiometricsPanel({
       </p>
 
       {loading ? (
-        <div className="wk-state"><LoaderCircle size={16} className="spin" /> Checking device</div>
+        <SkeletonRows rows={2} />
       ) : (
         <>
           {supported === false && (

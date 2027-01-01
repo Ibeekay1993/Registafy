@@ -26,6 +26,7 @@ import {
 import { BiometricsPanel, CameraFaceCapture, enrollBiometric, isPlatformBiometricSupported, listBiometrics, verifyBiometric } from './biometrics'
 import { CustomSelect } from './components/CustomSelect'
 import { InstallAppButton } from './components/InstallAppButton'
+import { SkeletonRows } from './components/LoadingState'
 
 const SiteMapPicker = lazy(() => import('./components/SiteMapPicker').then(m => ({ default: m.SiteMapPicker })))
 
@@ -142,6 +143,7 @@ function useLoad<T = Row>(ctx: Ctx, action: string, params: Row = {}) {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(() => !swrCache.has(ck))
   const reload = useCallback(async () => {
+    if (!ctx.token) return
     if (!swrCache.has(ck)) setLoading(true)
     setError('')
     try {
@@ -169,7 +171,7 @@ function Chip({ value }: { value: string }) {
 }
 
 function State({ loading, error }: { loading: boolean; error: string }) {
-  if (loading) return <div className="wk-state"><LoaderCircle size={16} className="spin" /> Loading</div>
+  if (loading) return <SkeletonRows rows={3} />
   if (error) return <div className="wk-state wk-error" role="alert">{error}</div>
   return null
 }
@@ -752,7 +754,7 @@ function Sites({ ctx }: { ctx: Ctx }) {
             <Field label="Longitude"><input required inputMode="decimal" value={f.longitude} onChange={e => setF({ ...f, longitude: e.target.value })} placeholder="3.947000" /></Field>
             <Field label="Radius (m)"><input required type="number" min={25} max={5000} value={f.radius} onChange={e => setF({ ...f, radius: e.target.value })} /></Field>
             <Field label="Max GPS error (m)"><input required type="number" min={5} max={500} value={f.accuracyLimit} onChange={e => setF({ ...f, accuracyLimit: e.target.value })} /></Field>
-            <Suspense fallback={<div className="wk-state"><LoaderCircle size={16} className="spin" /> Loading map</div>}>
+            <Suspense fallback={<SkeletonRows rows={4} />}>
               <SiteMapPicker
                 latitude={f.latitude}
                 longitude={f.longitude}
@@ -1691,6 +1693,24 @@ export function WorkspaceApp({
     return () => window.removeEventListener('popstate', onPop)
   }, [pages])
 
+  // Prefetch the role's primary tabs quietly once token is ready so switching tabs feels instant (0ms spinner).
+  useEffect(() => {
+    if (!token) return
+    const warm: Array<[string, Row?]> = role === 'employee'
+      ? [['myToday'], ['myUpcoming'], ['myAttendance'], ['earlyLeave']]
+      : [['overview'], ['employees'], ['members'], ['sites'], ['shifts']]
+    const timer = window.setTimeout(() => {
+      for (const [action, params = {}] of warm) {
+        const ck = cacheKey(organizationId, action, JSON.stringify(params))
+        if (swrCache.has(ck)) continue
+        api({ token, organizationId, role }, action, params)
+          .then(data => { swrCache.set(ck, data) })
+          .catch(() => undefined)
+      }
+    }, 150)
+    return () => window.clearTimeout(timer)
+  }, [token, organizationId, role])
+
   return (
     <div className="wk-app">
       <header className="wk-mobile-bar">
@@ -1737,7 +1757,7 @@ export function WorkspaceApp({
           <span>{ROLE_NAME[role]}</span>
           <small>{email}</small>
           <InstallAppButton />
-          <button onClick={onSignOut} disabled={busy}>
+          <button onClick={() => { clearOrgCache(organizationId); onSignOut() }} disabled={busy}>
             <LogOut size={14} /> Sign out
           </button>
         </div>
