@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto'
 import { neon } from '@neondatabase/serverless'
 import { getAccessConfigError, getConfig, json, verifyIdentity, type VerifiedIdentity } from '../lib/auth.mts'
 
@@ -21,16 +22,25 @@ const int = (v: unknown, min: number, max: number) => { if (typeof v !== 'number
 const dec = (v: unknown, min: number, max: number) => { if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max) throw new Error('bad'); return v }
 const email = (v: unknown) => { const t = text(v, 5, 200).toLowerCase(); if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(t)) throw new Error('bad'); return t }
 
+function generateInviteToken() {
+  const raw = randomBytes(32).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+  const hash = createHash('sha256').update(raw).digest('hex')
+  return { raw, hash }
+}
+
+function buildInviteUrl(request: Request, rawToken: string): string {
+  const origin = request.headers.get('origin') || new URL(request.url).origin
+  return `${origin.replace(/\/+$/, '')}/accept-invite?token=${encodeURIComponent(rawToken)}`
+}
+
 type Sql = ReturnType<typeof neon>
 const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> = {
   overview: (sql, o) => sql`select app.org_overview(${o}::uuid) as r`,
   startTrial: (sql, o) => sql`select app.start_trial(${o}::uuid) as r`,
   activateOrganization: (sql, o) => sql`select app.activate_organization(${o}::uuid) as r`,
   members: (sql, o) => sql`select app.list_members(${o}::uuid) as r`,
-  inviteMember: (sql, o, p) => sql`select app.invite_member(${o}::uuid, ${email(p.email)}, ${text(p.role, 3, 20)}) as r`,
   revokeInvitation: (sql, o, p) => sql`select app.revoke_invitation(${o}::uuid, ${uuid(p.invitationId)}::uuid) as r`,
   employees: (sql, o) => sql`select app.list_employees(${o}::uuid) as r`,
-  createEmployee: (sql, o, p) => sql`select app.create_employee(${o}::uuid, ${text(p.number, 1, 40)}, ${text(p.first, 1, 80)}, ${text(p.last, 1, 80)}, ${email(p.email)}, ${optText(p.phone, 30)}, ${optText(p.department, 80)}, ${optText(p.title, 80)}) as r`,
   updateEmployeeStatus: (sql, o, p) => sql`select app.update_employee_status(${o}::uuid, ${uuid(p.employeeId)}::uuid, ${text(p.status, 3, 20)}, ${optText(p.reason, 500)}) as r`,
   devices: (sql, o) => sql`select app.list_devices(${o}::uuid) as r`,
   revokeDevice: (sql, o, p) => sql`select app.revoke_device(${o}::uuid, ${uuid(p.deviceId)}::uuid, ${text(p.reason, 3, 500)}) as r`,
@@ -69,15 +79,125 @@ export default async function handler(request: Request): Promise<Response> {
   let body: { organizationId?: unknown; action?: unknown; params?: unknown }
   try { body = await request.json() } catch { return json({ ok: false, error: 'Invalid request body' }, 400) }
   const action = typeof body.action === 'string' ? body.action : ''
-  const build = Object.prototype.hasOwnProperty.call(ACTIONS, action) ? ACTIONS[action] : null
-  if (!build || typeof body.organizationId !== 'string' || !UUID.test(body.organizationId)) {
-    return json({ ok: false, error: 'Unknown request.' }, 400)
-  }
+  const organizationId = typeof body.organizationId === 'string' ? body.organizationId : ''
+  if (!UUID.test(organizationId)) return json({ ok: false, error: 'Unknown request.' }, 400)
   const params = (body.params && typeof body.params === 'object' ? body.params : {}) as P
+
   try {
     const sql = neon(config.databaseUrl)
+
+    // Special actions that also return a one-time hashed invite link.
+    if (action === 'createEmployee') {
+      let parsed: { number: string; first: string; last: string; email: string; phone: string | null; department: string | null; title: string | null }
+      try {
+        parsed = {
+          number: text(params.number, 1, 40),
+          first: text(params.first, 1, 80),
+          last: text(params.last, 1, 80),
+          email: email(params.email),
+          phone: optText(params.phone, 30),
+          department: optText(params.department, 80),
+          title: optText(params.title, 80),
+        }
+      } catch {
+        return json({ ok: false, error: 'Check the details you entered.' }, 400)
+      }
+      const created = await sql.transaction([
+        sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+        sql`select app.create_employee(${organizationId}::uuid, ${parsed.number}, ${parsed.first}, ${parsed.last}, ${parsed.email}, ${parsed.phone}, ${parsed.department}, ${parsed.title}) as id`,
+      ])
+      const employeeId = (created[1] as Array<{ id: string }>)[0]?.id
+      if (!employeeId) return json({ ok: false, error: 'Could not add employee.' }, 500)
+
+      const tok = generateInviteToken()
+      try {
+        const issued = await sql.transaction([
+          sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+          sql`select app.issue_invite_token(${organizationId}::uuid, 'employee', ${employeeId}::uuid, ${tok.hash}, 7) as r`,
+        ])
+        const meta = (issued[1] as Array<{ r: { expires_at?: string } }>)[0]?.r
+        return json({
+          ok: true,
+          data: {
+            id: employeeId,
+            email: parsed.email,
+            name: `${parsed.first} ${parsed.last}`,
+            inviteUrl: buildInviteUrl(request, tok.raw),
+            expiresAt: meta?.expires_at ?? null,
+          },
+        })
+      } catch {
+        return json({ ok: true, data: { id: employeeId, email: parsed.email, inviteUrl: null } })
+      }
+    }
+
+    if (action === 'inviteMember') {
+      let parsed: { email: string; role: string }
+      try {
+        parsed = { email: email(params.email), role: text(params.role, 3, 20) }
+      } catch {
+        return json({ ok: false, error: 'Check the details you entered.' }, 400)
+      }
+      const created = await sql.transaction([
+        sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+        sql`select app.invite_member(${organizationId}::uuid, ${parsed.email}, ${parsed.role}) as id`,
+      ])
+      const invitationId = (created[1] as Array<{ id: string }>)[0]?.id
+      if (!invitationId) return json({ ok: false, error: 'Could not create invitation.' }, 500)
+
+      const tok = generateInviteToken()
+      try {
+        const issued = await sql.transaction([
+          sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+          sql`select app.issue_invite_token(${organizationId}::uuid, 'member', ${invitationId}::uuid, ${tok.hash}, 7) as r`,
+        ])
+        const meta = (issued[1] as Array<{ r: { expires_at?: string } }>)[0]?.r
+        return json({
+          ok: true,
+          data: {
+            id: invitationId,
+            email: parsed.email,
+            role: parsed.role,
+            inviteUrl: buildInviteUrl(request, tok.raw),
+            expiresAt: meta?.expires_at ?? null,
+          },
+        })
+      } catch {
+        return json({ ok: true, data: { id: invitationId, email: parsed.email, role: parsed.role, inviteUrl: null } })
+      }
+    }
+
+    if (action === 'regenerateInvite') {
+      let kind: string
+      let targetId: string
+      try {
+        kind = text(params.kind, 6, 10)
+        if (kind !== 'employee' && kind !== 'member') throw new Error('bad')
+        targetId = uuid(params.targetId)
+      } catch {
+        return json({ ok: false, error: 'Invalid invitation target.' }, 400)
+      }
+      const tok = generateInviteToken()
+      const issued = await sql.transaction([
+        sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+        sql`select app.issue_invite_token(${organizationId}::uuid, ${kind}, ${targetId}::uuid, ${tok.hash}, 7) as r`,
+      ])
+      const meta = (issued[1] as Array<{ r: { email?: string; role?: string; expires_at?: string } }>)[0]?.r
+      return json({
+        ok: true,
+        data: {
+          email: meta?.email ?? null,
+          role: meta?.role ?? null,
+          inviteUrl: buildInviteUrl(request, tok.raw),
+          expiresAt: meta?.expires_at ?? null,
+        },
+      })
+    }
+
+    const build = Object.prototype.hasOwnProperty.call(ACTIONS, action) ? ACTIONS[action] : null
+    if (!build) return json({ ok: false, error: 'Unknown request.' }, 400)
     let query: ReturnType<Sql>
-    try { query = build(sql, body.organizationId, params) } catch { return json({ ok: false, error: 'Check the details you entered.' }, 400) }
+    try { query = build(sql, organizationId, params) } catch { return json({ ok: false, error: 'Check the details you entered.' }, 400) }
     const result = await sql.transaction([sql`select set_config('app.auth_user_id', ${identity.subject}, true)`, query])
     const row = (result[1] as Array<{ r: unknown }>)[0]
     return json({ ok: true, data: row?.r ?? null })

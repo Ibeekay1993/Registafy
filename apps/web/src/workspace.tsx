@@ -5,10 +5,12 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  Copy,
   DoorOpen,
   Fingerprint,
   History,
   LayoutDashboard,
+  Link2,
   LoaderCircle,
   LogOut,
   MapPin,
@@ -251,32 +253,103 @@ function Overview({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
 }
 
 /* ---------------- People ---------------- */
+function InviteLinkBox({ invite, onClose }: { invite: { email: string; url: string; role?: string }; onClose: () => void }) {
+  const [copied, setCopied] = useState(false)
+  const shareText = `You've been invited to join Registafy${invite.role ? ` as ${invite.role.replace(/_/g, ' ')}` : ''}. Set up your account here: ${invite.url}`
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(invite.url); setCopied(true); setTimeout(() => setCopied(false), 2000) }
+    catch { /* fallback: user selects input manually */ }
+  }
+  return (
+    <div className="invite-box" role="status">
+      <div className="invite-box-head">
+        <span><Link2 size={15} /> Invite link for <b>{invite.email}</b></span>
+        <button type="button" className="wk-icon-btn" onClick={onClose} aria-label="Dismiss"><X size={14} /></button>
+      </div>
+      <div className="invite-url-row">
+        <input readOnly value={invite.url} onFocus={e => e.currentTarget.select()} aria-label="Invite link" />
+        <button type="button" className="wk-btn wk-small" onClick={() => void copy()}>
+          <Copy size={14} /> {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      <div className="invite-share-row">
+        <a className="wk-btn wk-ghost wk-small" href={`https://wa.me/?text=${encodeURIComponent(shareText)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
+        <a className="wk-btn wk-ghost wk-small" href={`mailto:${encodeURIComponent(invite.email)}?subject=${encodeURIComponent('Your Registafy invitation')}&body=${encodeURIComponent(shareText)}`}>Send by email</a>
+      </div>
+    </div>
+  )
+}
+
 function People({ ctx }: { ctx: Ctx }) {
   const emp = useLoad<Row[]>(ctx, 'employees')
   const mem = useLoad(ctx, 'members')
   const canManage = MANAGE_PEOPLE.includes(ctx.role)
   const canInvite = ctx.role === 'owner' || ctx.role === 'admin'
-  const create = useAction(ctx, () => void emp.reload())
   const statusAct = useAction(ctx, () => void emp.reload())
   const invite = useAction(ctx, () => void mem.reload())
+  const [latestInvite, setLatestInvite] = useState<{ email: string; url: string; role?: string } | null>(null)
+  const [linkBusy, setLinkBusy] = useState<string | null>(null)
+  const [formBusy, setFormBusy] = useState(false)
+  const [empMsg, setEmpMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [invMsg, setInvMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [f, setF] = useState({ number: '', first: '', last: '', email: '', department: '', title: '' })
   const [inv, setInv] = useState({ email: '', role: 'supervisor' })
 
   const submitEmp = async (e: FormEvent) => {
     e.preventDefault()
-    if (await create.run('createEmployee', f, 'Employee added')) {
+    setLatestInvite(null); setEmpMsg(null); setFormBusy(true)
+    try {
+      const out = await api<{ email?: string; inviteUrl?: string | null }>(ctx, 'createEmployee', f)
+      if (out?.inviteUrl) {
+        setLatestInvite({ email: out.email || f.email, url: out.inviteUrl, role: 'employee' })
+        setEmpMsg({ ok: true, text: 'Employee added. Send them the invite link below.' })
+      } else {
+        setEmpMsg({ ok: true, text: 'Employee added.' })
+      }
       setF({ number: '', first: '', last: '', email: '', department: '', title: '' })
+      await emp.reload()
+    } catch (err) {
+      setEmpMsg({ ok: false, text: err instanceof Error ? err.message : 'Could not add employee' })
+    } finally {
+      setFormBusy(false)
     }
   }
   const submitInv = async (e: FormEvent) => {
     e.preventDefault()
-    if (await invite.run('inviteMember', inv, 'Invitation saved')) {
+    setLatestInvite(null); setInvMsg(null); setFormBusy(true)
+    try {
+      const out = await api<{ email?: string; role?: string; inviteUrl?: string | null }>(ctx, 'inviteMember', inv)
+      if (out?.inviteUrl) {
+        setLatestInvite({ email: out.email || inv.email, url: out.inviteUrl, role: out.role || inv.role })
+        setInvMsg({ ok: true, text: 'Invitation created. Send them the link below.' })
+      } else {
+        setInvMsg({ ok: true, text: 'Invitation saved.' })
+      }
       setInv({ email: '', role: 'supervisor' })
+      await mem.reload()
+    } catch (err) {
+      setInvMsg({ ok: false, text: err instanceof Error ? err.message : 'Could not create invitation' })
+    } finally {
+      setFormBusy(false)
+    }
+  }
+  const regen = async (kind: 'employee' | 'member', targetId: string, fallbackEmail: string, role?: string) => {
+    setLinkBusy(targetId)
+    try {
+      const out = await api<{ email?: string; inviteUrl?: string; role?: string }>(ctx, 'regenerateInvite', { kind, targetId })
+      if (out?.inviteUrl) setLatestInvite({ email: out.email || fallbackEmail, url: out.inviteUrl, role: out.role || role })
+    } catch (err) {
+      const msg = { ok: false, text: err instanceof Error ? err.message : 'Could not generate invite link' }
+      if (kind === 'employee') setEmpMsg(msg); else setInvMsg(msg)
+    } finally {
+      setLinkBusy(null)
     }
   }
 
   return (
     <>
+      {latestInvite && <InviteLinkBox invite={latestInvite} onClose={() => setLatestInvite(null)} />}
+
       {canManage && (
         <Card title="Add employee">
           <form className="wk-form" onSubmit={e => void submitEmp(e)}>
@@ -286,9 +359,9 @@ function People({ ctx }: { ctx: Ctx }) {
             <Field label="Work email"><input required type="email" value={f.email} onChange={e => setF({ ...f, email: e.target.value })} /></Field>
             <Field label="Department"><input value={f.department} onChange={e => setF({ ...f, department: e.target.value })} /></Field>
             <Field label="Title"><input value={f.title} onChange={e => setF({ ...f, title: e.target.value })} /></Field>
-            <div className="wk-actions"><button className="wk-btn" disabled={create.busy}>Add employee</button></div>
+            <div className="wk-actions"><button className="wk-btn" disabled={formBusy}>Add & generate invite link</button></div>
           </form>
-          <Msg msg={create.msg} />
+          <Msg msg={empMsg} />
         </Card>
       )}
 
@@ -311,16 +384,23 @@ function People({ ctx }: { ctx: Ctx }) {
                     <td><Chip value={r.status} /></td>
                     {canManage && (
                       <td className="wk-align-right">
-                        {r.status === 'active' && (
-                          <button className="wk-btn wk-ghost wk-small" disabled={statusAct.busy} onClick={() => void statusAct.run('updateEmployeeStatus', { employeeId: r.id, status: 'suspended' }, 'Employee suspended')}>
-                            Suspend
-                          </button>
-                        )}
-                        {r.status === 'suspended' && (
-                          <button className="wk-btn wk-ghost wk-small" disabled={statusAct.busy} onClick={() => void statusAct.run('updateEmployeeStatus', { employeeId: r.id, status: 'active' }, 'Employee restored')}>
-                            Restore
-                          </button>
-                        )}
+                        <div className="wk-btn-row">
+                          {r.status === 'invited' && (
+                            <button className="wk-btn wk-ghost wk-small" disabled={linkBusy === r.id} onClick={() => void regen('employee', r.id, r.work_email, 'employee')}>
+                              <Link2 size={13} /> {linkBusy === r.id ? 'Creating…' : 'Invite link'}
+                            </button>
+                          )}
+                          {r.status === 'active' && (
+                            <button className="wk-btn wk-ghost wk-small" disabled={statusAct.busy} onClick={() => void statusAct.run('updateEmployeeStatus', { employeeId: r.id, status: 'suspended' }, 'Employee suspended')}>
+                              Suspend
+                            </button>
+                          )}
+                          {r.status === 'suspended' && (
+                            <button className="wk-btn wk-ghost wk-small" disabled={statusAct.busy} onClick={() => void statusAct.run('updateEmployeeStatus', { employeeId: r.id, status: 'active' }, 'Employee restored')}>
+                              Restore
+                            </button>
+                          )}
+                        </div>
                       </td>
                     )}
                   </tr>
@@ -344,10 +424,10 @@ function People({ ctx }: { ctx: Ctx }) {
                   {ctx.role === 'owner' && <option value="admin">Admin</option>}
                 </select>
               </Field>
-              <button className="wk-btn" disabled={invite.busy}>Invite</button>
+              <button className="wk-btn" disabled={formBusy}>Create invite link</button>
             </form>
           )}
-          <Msg msg={invite.msg} />
+          <Msg msg={invMsg ?? invite.msg} />
           <div className="wk-scroll">
             <table className="wk-table">
               <thead><tr><th>Email</th><th>Role</th><th>Status</th>{canInvite && <th />}</tr></thead>
@@ -368,9 +448,14 @@ function People({ ctx }: { ctx: Ctx }) {
                     {canInvite && (
                       <td className="wk-align-right">
                         {m.id && (
-                          <button className="wk-btn wk-ghost wk-small" disabled={invite.busy} onClick={() => void invite.run('revokeInvitation', { invitationId: m.id }, 'Invitation revoked')}>
-                            Revoke
-                          </button>
+                          <div className="wk-btn-row">
+                            <button className="wk-btn wk-ghost wk-small" disabled={linkBusy === m.id} onClick={() => void regen('member', m.id, m.email, m.role)}>
+                              <Link2 size={13} /> Link
+                            </button>
+                            <button className="wk-btn wk-ghost wk-small" disabled={invite.busy} onClick={() => void invite.run('revokeInvitation', { invitationId: m.id }, 'Invitation revoked')}>
+                              Revoke
+                            </button>
+                          </div>
                         )}
                       </td>
                     )}

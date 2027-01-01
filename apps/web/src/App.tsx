@@ -36,14 +36,16 @@ type Page =
   | 'workspace-create'
   | 'workspace-signup'
   | 'employee-login'
-  | 'employee-signup'
+  | 'employee-invite-only'
+  | 'accept-invite'
   | 'dashboard'
 
 function resolvePage(pathname: string, hostname: string): Page {
   const path = pathname.replace(/\/+$/, '') || '/'
+  if (path === '/accept-invite' || path === '/invite') return 'accept-invite'
   if (path === '/workspace/create') return 'workspace-create'
   if (path === '/workspace/sign-up' || path === '/workspace/signup' || path === '/workspace/register') return 'workspace-signup'
-  if (path === '/employee/sign-up' || path === '/employee/signup' || path === '/sign-up' || path === '/signup') return 'employee-signup'
+  if (path === '/employee/sign-up' || path === '/employee/signup' || path === '/sign-up' || path === '/signup') return 'employee-invite-only'
   if (path === '/workspace' || path === '/workspace/login') return 'workspace-login'
   if (path === '/employee' || path === '/employee/login') return 'employee-login'
   if (path === '/employee/home' || path.startsWith('/app/')) return 'dashboard'
@@ -74,7 +76,7 @@ function EntryHeader() {
       <nav className="header-nav" aria-label="Primary">
         <a href="/workspace" onClick={e => { e.preventDefault(); navigate('/workspace') }}>Organisation</a>
         <a href="/employee" onClick={e => { e.preventDefault(); navigate('/employee') }}>Employee</a>
-        <a className="header-cta" href="/workspace/sign-up" onClick={e => { e.preventDefault(); navigate('/workspace/sign-up') }}>Get started</a>
+        <a className="header-cta" href="/workspace/sign-up" onClick={e => { e.preventDefault(); navigate('/workspace/sign-up') }}>Create organisation</a>
       </nav>
     </header>
   )
@@ -97,7 +99,7 @@ function HomePage() {
         <div className="hero-copy">
           <h1>Attendance and team operations, verified on the server</h1>
           <p className="hero-lead">
-            Manage shifts, sites, device check-ins, and biometric verification across every role from one workspace.
+            Organisations create a workspace, add workers by invite link, and verify shifts with location and device biometrics.
           </p>
           <div className="hero-actions">
             <a className="btn-primary" href="/workspace/sign-up" onClick={e => { e.preventDefault(); navigate('/workspace/sign-up') }}>
@@ -135,8 +137,7 @@ function HomePage() {
           </a>
 
           <div className="portal-card-foot">
-            <span>New employee?</span>
-            <a href="/employee/sign-up" onClick={e => { e.preventDefault(); navigate('/employee/sign-up') }}>Create account</a>
+            <span>Employees join by organisation invite link</span>
           </div>
         </section>
       </main>
@@ -145,8 +146,7 @@ function HomePage() {
   )
 }
 
-function SignUpPage({ mode }: { mode: 'organisation' | 'employee' }) {
-  const isOrg = mode === 'organisation'
+function OrgSignUpPage() {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -156,8 +156,6 @@ function SignUpPage({ mode }: { mode: 'organisation' | 'employee' }) {
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [complete, setComplete] = useState(false)
-
-  const callbackPath = isOrg ? '/workspace/create' : '/employee'
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -180,7 +178,7 @@ function SignUpPage({ mode }: { mode: 'organisation' | 'employee' }) {
         name,
         email,
         password,
-        callbackURL: `${window.location.origin}${callbackPath}`,
+        callbackURL: `${window.location.origin}/workspace/create`,
       })
       if (!res.ok) {
         setError(res.error)
@@ -189,7 +187,7 @@ function SignUpPage({ mode }: { mode: 'organisation' | 'employee' }) {
       setPassword('')
       setConfirmPassword('')
       if (res.hasSession) {
-        navigate(callbackPath)
+        navigate('/workspace/create')
         return
       }
       setComplete(true)
@@ -204,7 +202,7 @@ function SignUpPage({ mode }: { mode: 'organisation' | 'employee' }) {
   const handleResend = async () => {
     setResending(true); setError('')
     try {
-      const res = await resendVerificationEmail(email, `${window.location.origin}${callbackPath}`)
+      const res = await resendVerificationEmail(email, `${window.location.origin}/workspace/create`)
       if (!res.ok) setError(res.error)
       else setMessage(`Verification email resent to ${email.trim().toLowerCase()}.`)
     } finally {
@@ -218,11 +216,9 @@ function SignUpPage({ mode }: { mode: 'organisation' | 'employee' }) {
       <main className="auth-wrap">
         <section className="auth-card" aria-labelledby="signup-title">
           <div className="auth-card-head">
-            <span className="portal-row-icon">{isOrg ? <Building2 size={18} strokeWidth={1.6} /> : <CircleUserRound size={18} strokeWidth={1.6} />}</span>
-            <h1 id="signup-title">{isOrg ? 'Register organisation' : 'Create employee account'}</h1>
-            <p className="muted">
-              {isOrg ? 'Create an owner account, then set up your workspace' : 'Use the work email invited by your organisation'}
-            </p>
+            <span className="portal-row-icon"><Building2 size={18} strokeWidth={1.6} /></span>
+            <h1 id="signup-title">Register organisation</h1>
+            <p className="muted">Create your owner account, then add your workspace and invite workers</p>
           </div>
 
           {complete ? (
@@ -230,7 +226,7 @@ function SignUpPage({ mode }: { mode: 'organisation' | 'employee' }) {
               <div className="status-row"><span className="dot dot-ok" /><b>Verification sent</b></div>
               <p>{message}</p>
               <div className="auth-btn-stack">
-                <button className="btn-primary full" type="button" onClick={() => navigate(isOrg ? '/workspace' : '/employee')}>
+                <button className="btn-primary full" type="button" onClick={() => navigate('/workspace')}>
                   Continue to sign in <ArrowRight size={16} />
                 </button>
                 <button className="btn-secondary full" type="button" disabled={resending} onClick={() => void handleResend()}>
@@ -257,7 +253,7 @@ function SignUpPage({ mode }: { mode: 'organisation' | 'employee' }) {
                 <input type="password" autoComplete="new-password" required minLength={8} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} placeholder="Repeat password" />
               </label>
               <button className="btn-primary full" type="submit" disabled={submitting}>
-                {submitting ? <><LoaderCircle size={16} className="spin" /> Creating account</> : isOrg ? 'Create owner account' : 'Create account'}
+                {submitting ? <><LoaderCircle size={16} className="spin" /> Creating account</> : 'Create owner account'}
               </button>
             </form>
           )}
@@ -265,15 +261,260 @@ function SignUpPage({ mode }: { mode: 'organisation' | 'employee' }) {
           {error && <p className="notice notice-err" role="alert">{error}</p>}
 
           <div className="auth-links">
-            <a href={isOrg ? '/workspace' : '/employee'} onClick={e => { e.preventDefault(); navigate(isOrg ? '/workspace' : '/employee') }}>
+            <a href="/workspace" onClick={e => { e.preventDefault(); navigate('/workspace') }}>
               Already have an account? Sign in
             </a>
-            {isOrg ? (
-              <a href="/employee/sign-up" onClick={e => { e.preventDefault(); navigate('/employee/sign-up') }}>Joining as employee?</a>
-            ) : (
-              <a href="/workspace/sign-up" onClick={e => { e.preventDefault(); navigate('/workspace/sign-up') }}>Setting up an organisation?</a>
-            )}
           </div>
+        </section>
+      </main>
+      <Footer />
+    </div>
+  )
+}
+
+function EmployeeInviteOnlyPage() {
+  const token = new URLSearchParams(window.location.search).get('token')
+  useEffect(() => {
+    if (token) navigate(`/accept-invite?token=${encodeURIComponent(token)}`)
+  }, [token])
+
+  return (
+    <div className="page">
+      <EntryHeader />
+      <main className="auth-wrap">
+        <section className="auth-card">
+          <div className="auth-card-head">
+            <span className="portal-row-icon"><CircleUserRound size={18} strokeWidth={1.6} /></span>
+            <h1>Invite required</h1>
+            <p className="muted">Employee accounts cannot be created publicly. Open the invite link sent to you by your organisation.</p>
+          </div>
+          <div className="auth-btn-stack">
+            <a className="btn-primary full" href="/employee" onClick={e => { e.preventDefault(); navigate('/employee') }}>
+              Employee sign in <ArrowRight size={16} />
+            </a>
+            <a className="btn-secondary full" href="/workspace/sign-up" onClick={e => { e.preventDefault(); navigate('/workspace/sign-up') }}>
+              Register an organisation
+            </a>
+          </div>
+        </section>
+      </main>
+      <Footer />
+    </div>
+  )
+}
+
+type InvitePreview = {
+  valid: boolean
+  reason?: string
+  kind?: 'employee' | 'member'
+  organization_name?: string
+  email?: string
+  role?: string
+  first_name?: string
+  last_name?: string
+  expires_at?: string
+}
+
+function AcceptInvitePage() {
+  const token = useMemo(() => new URLSearchParams(window.location.search).get('token')?.trim() || '', [])
+  const [preview, setPreview] = useState<InvitePreview | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [sessionEmail, setSessionEmail] = useState<string | null>(null)
+  const [name, setName] = useState('')
+  const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [existingAccount, setExistingAccount] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    const init = async () => {
+      if (!token) {
+        if (active) { setPreview({ valid: false, reason: 'missing' }); setLoading(false) }
+        return
+      }
+      try {
+        const [res, userRes] = await Promise.all([
+          fetch(`/api/invite?token=${encodeURIComponent(token)}`, { cache: 'no-store' }),
+          authClient ? authClient.getUser().catch(() => null) : Promise.resolve(null),
+        ])
+        const data = await res.json().catch(() => ({ valid: false, reason: 'error' })) as InvitePreview
+        if (!active) return
+        setPreview(data)
+        if (data.first_name || data.last_name) {
+          setName(`${data.first_name ?? ''} ${data.last_name ?? ''}`.trim())
+        }
+        const currentEmail = userRes?.data?.user?.email?.toLowerCase() ?? null
+        setSessionEmail(currentEmail)
+      } catch {
+        if (active) setPreview({ valid: false, reason: 'error' })
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+    void init()
+    return () => { active = false }
+  }, [token])
+
+  const redeem = async (accessToken: string) => {
+    const res = await fetch('/api/invite', {
+      method: 'POST',
+      credentials: 'omit',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    })
+    const payload = await res.json().catch(() => ({})) as { ok?: boolean; error?: string; organization_id?: string; dashboard_path?: string }
+    if (!res.ok || !payload.ok || !payload.organization_id) {
+      throw new Error(payload.error || 'Could not accept invitation.')
+    }
+    navigate(`${payload.dashboard_path || '/employee/home'}?organizationId=${encodeURIComponent(payload.organization_id)}`)
+  }
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!preview?.email || !authClient) return
+    setError('')
+    setSubmitting(true)
+    try {
+      if (existingAccount) {
+        const signIn = await authClient.signInWithPassword({ email: preview.email, password })
+        if (signIn.error) throw new Error(signIn.error.message || 'Invalid password.')
+      } else {
+        if (password.length < 8) throw new Error('Password must be at least 8 characters.')
+        if (password !== confirmPassword) throw new Error('Passwords do not match.')
+        const reg = await registerAccount({
+          name: name.trim() || preview.email.split('@')[0],
+          email: preview.email,
+          password,
+          callbackURL: `${window.location.origin}/accept-invite?token=${encodeURIComponent(token)}`,
+        })
+        if (!reg.ok) {
+          if (/already exists/i.test(reg.error)) {
+            setExistingAccount(true)
+            throw new Error('Account already exists for this email. Enter your password to accept.')
+          }
+          throw new Error(reg.error)
+        }
+        if (!reg.hasSession) {
+          const signIn = await authClient.signInWithPassword({ email: preview.email, password })
+          if (signIn.error) {
+            throw new Error('Account created. Check your email to verify, then reopen this invite link.')
+          }
+        }
+      }
+      const accessToken = await getAccessToken()
+      if (!accessToken) throw new Error('Could not establish session. Verify your email, then reopen this link.')
+      await redeem(accessToken)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not join organisation.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleAcceptSignedIn = async () => {
+    setError(''); setSubmitting(true)
+    try {
+      const accessToken = await getAccessToken()
+      if (!accessToken) throw new Error('Please sign in again.')
+      await redeem(accessToken)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not accept invitation.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleSignOut = async () => {
+    await authClient?.signOut()
+    setSessionEmail(null)
+  }
+
+  const invalidReason: Record<string, string> = {
+    missing: 'No invitation token was included in this link.',
+    not_found: 'This invitation link is not valid.',
+    used: 'This invitation link has already been used.',
+    revoked: 'This invitation link was revoked by the organisation.',
+    expired: 'This invitation link has expired. Ask your organisation for a new link.',
+    org_unavailable: 'This organisation workspace is currently unavailable.',
+  }
+
+  return (
+    <div className="page">
+      <EntryHeader />
+      <main className="auth-wrap">
+        <section className="auth-card">
+          {loading ? (
+            <div className="loading-row"><LoaderCircle size={16} className="spin" /> Checking invite link</div>
+          ) : !preview?.valid ? (
+            <div className="auth-state-box">
+              <span className="portal-row-icon"><CircleUserRound size={18} strokeWidth={1.6} /></span>
+              <h1>Invite unavailable</h1>
+              <p>{invalidReason[preview?.reason || ''] || 'This invitation link cannot be used.'}</p>
+              <a className="btn-primary full" href="/employee" onClick={e => { e.preventDefault(); navigate('/employee') }}>
+                Go to sign in
+              </a>
+            </div>
+          ) : (
+            <>
+              <div className="auth-card-head">
+                <span className="portal-row-icon"><Building2 size={18} strokeWidth={1.6} /></span>
+                <h1>Join {preview.organization_name}</h1>
+                <p className="muted">
+                  Invited as <b className="cap">{String(preview.role || 'employee').replace(/_/g, ' ')}</b>
+                </p>
+              </div>
+
+              {sessionEmail && sessionEmail === preview.email?.toLowerCase() ? (
+                <div className="auth-state-box">
+                  <p>Signed in as <b>{sessionEmail}</b>.</p>
+                  <button className="btn-primary full" type="button" disabled={submitting} onClick={() => void handleAcceptSignedIn()}>
+                    {submitting ? <LoaderCircle size={16} className="spin" /> : null} Accept invitation & join
+                  </button>
+                </div>
+              ) : sessionEmail ? (
+                <div className="auth-state-box">
+                  <p>You are signed in as <b>{sessionEmail}</b>, but this invite is for <b>{preview.email}</b>.</p>
+                  <button className="btn-secondary full" type="button" onClick={() => void handleSignOut()}>
+                    <LogOut size={15} /> Sign out to switch account
+                  </button>
+                </div>
+              ) : (
+                <form className="form" onSubmit={e => void handleSubmit(e)}>
+                  <label className="field">
+                    <span>Invited email</span>
+                    <input type="email" value={preview.email || ''} readOnly className="input-readonly" />
+                  </label>
+                  {!existingAccount && (
+                    <label className="field">
+                      <span>Full name</span>
+                      <input required minLength={2} maxLength={120} value={name} onChange={e => setName(e.target.value)} placeholder="Your full name" />
+                    </label>
+                  )}
+                  <label className="field">
+                    <span>{existingAccount ? 'Password' : 'Create password'}</span>
+                    <input type="password" autoComplete={existingAccount ? 'current-password' : 'new-password'} required minLength={existingAccount ? 1 : 8} value={password} onChange={e => setPassword(e.target.value)} placeholder={existingAccount ? 'Enter password' : 'At least 8 characters'} />
+                  </label>
+                  {!existingAccount && (
+                    <label className="field">
+                      <span>Confirm password</span>
+                      <input type="password" autoComplete="new-password" required minLength={8} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} placeholder="Repeat password" />
+                    </label>
+                  )}
+                  <button className="btn-primary full" type="submit" disabled={submitting}>
+                    {submitting ? <LoaderCircle size={16} className="spin" /> : null}
+                    {existingAccount ? 'Sign in & join' : 'Create account & join'}
+                  </button>
+                  <button className="inline-link" type="button" onClick={() => { setExistingAccount(v => !v); setError('') }}>
+                    {existingAccount ? 'Need to set a password instead?' : 'Already have an account with this email?'}
+                  </button>
+                </form>
+              )}
+
+              {error && <p className="notice notice-err" role="alert">{error}</p>}
+            </>
+          )}
         </section>
       </main>
       <Footer />
@@ -614,7 +855,7 @@ function LoginPage({ portal }: { portal: Portal }) {
                   ) : (
                     <p className="muted">
                       {isEmployee
-                        ? 'No active employee record found for this email. Ask your HR admin to add you.'
+                        ? 'No active employee record found. Open the invite link from your organisation.'
                         : 'No workspace membership found yet.'}
                     </p>
                   )}
@@ -664,12 +905,13 @@ function LoginPage({ portal }: { portal: Portal }) {
 
           {!session && (
             <div className="auth-links">
-              <a
-                href={isEmployee ? '/employee/sign-up' : '/workspace/sign-up'}
-                onClick={e => { e.preventDefault(); navigate(isEmployee ? '/employee/sign-up' : '/workspace/sign-up') }}
-              >
-                {isEmployee ? 'Create employee account' : 'Register organisation'}
-              </a>
+              {isEmployee ? (
+                <span className="muted-inline">Invited? Use the link from your organisation</span>
+              ) : (
+                <a href="/workspace/sign-up" onClick={e => { e.preventDefault(); navigate('/workspace/sign-up') }}>
+                  Register organisation
+                </a>
+              )}
               <a
                 href={isEmployee ? '/workspace' : '/employee'}
                 onClick={e => { e.preventDefault(); navigate(isEmployee ? '/workspace' : '/employee') }}
@@ -792,9 +1034,10 @@ export default function App() {
     return () => window.removeEventListener('popstate', update)
   }, [])
   const page = useMemo(() => resolvePage(window.location.pathname, window.location.hostname), [locationKey])
+  if (page === 'accept-invite') return <AcceptInvitePage />
+  if (page === 'employee-invite-only') return <EmployeeInviteOnlyPage />
   if (page === 'workspace-create') return <WorkspaceCreatePage />
-  if (page === 'workspace-signup') return <SignUpPage mode="organisation" />
-  if (page === 'employee-signup') return <SignUpPage mode="employee" />
+  if (page === 'workspace-signup') return <OrgSignUpPage />
   if (page === 'workspace-login') return <LoginPage portal="workspace" />
   if (page === 'employee-login') return <LoginPage portal="employee" />
   if (page === 'dashboard') return <DashboardPage />

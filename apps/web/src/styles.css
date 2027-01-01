@@ -671,3 +671,31 @@ button, input, select { font-family: inherit; }
 }
 
 :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+
+.muted-inline { font-size: 13px; color: var(--ink-muted); }
+.input-readonly { background: var(--surface-subtle) !important; color: var(--ink-secondary) !important; cursor: not-allowed; }
+.invite-box {
+  background: var(--ok-bg);
+  border: 1px solid rgba(27, 94, 60, 0.22);
+  border-radius: 12px;
+  padding: 16px 20px;
+  margin-bottom: 16px;
+  display: grid;
+  gap: 12px;
+}
+.invite-box-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; color: var(--ok-ink); }
+.invite-box-head span { display: inline-flex; align-items: center; gap: 8px; }
+.invite-url-row { display: flex; gap: 8px; }
+.invite-url-row input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid rgba(27, 94, 60, 0.25);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--ink);
+  font: 400 12px var(--font-mono);
+}
+.invite-share-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.invite-share-row a { text-decoration: none; }

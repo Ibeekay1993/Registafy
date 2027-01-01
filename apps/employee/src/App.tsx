@@ -16,10 +16,7 @@ export default function App() {
           <a className="emp-btn" href={`${portalUrl}/employee`}>
             Open employee sign in <ArrowRight size={16} />
           </a>
-          <a className="emp-btn emp-btn-secondary" href={`${portalUrl}/employee/sign-up`}>
-            Create account
-          </a>
-          <div className="emp-note"><Fingerprint size={14} /><span>Uses your work email and device biometrics</span></div>
+          <div className="emp-note"><Fingerprint size={14} /><span>New workers join using the invite link from their organisation</span></div>
         </div>
       </main>
     </div>
