@@ -33,6 +33,41 @@ function buildInviteUrl(request: Request, rawToken: string): string {
   return `${origin.replace(/\/+$/, '')}/accept-invite?token=${encodeURIComponent(rawToken)}`
 }
 
+// Optional automatic email delivery when BREVO_API_KEY or RESEND_API_KEY is configured in Netlify.
+async function trySendInviteEmail(input: { to: string; name?: string; role: string; inviteUrl: string }): Promise<boolean> {
+  const fromEmail = process.env.REGISTAFY_MAIL_FROM?.trim() || ''
+  const subject = 'Your Registafy invitation'
+  const textBody = `Hello${input.name ? ` ${input.name}` : ''},\n\nYou have been invited to join Registafy as ${input.role.replace(/_/g, ' ')}.\nOpen this link to set up your account:\n${input.inviteUrl}\n\nThis link expires in 7 days.`
+  const brevoKey = process.env.BREVO_API_KEY?.trim()
+  if (brevoKey && fromEmail) {
+    try {
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: { 'api-key': brevoKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sender: { name: 'Registafy', email: fromEmail },
+          to: [{ email: input.to, ...(input.name ? { name: input.name } : {}) }],
+          subject,
+          textContent: textBody,
+        }),
+      })
+      return res.ok
+    } catch { return false }
+  }
+  const resendKey = process.env.RESEND_API_KEY?.trim()
+  if (resendKey && fromEmail) {
+    try {
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${resendKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: `Registafy <${fromEmail}>`, to: [input.to], subject, text: textBody }),
+      })
+      return res.ok
+    } catch { return false }
+  }
+  return false
+}
+
 type Sql = ReturnType<typeof neon>
 const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> = {
   overview: (sql, o) => sql`select app.org_overview(${o}::uuid) as r`,
@@ -130,13 +165,22 @@ export default async function handler(request: Request): Promise<Response> {
           sql`select app.issue_invite_token(${organizationId}::uuid, 'employee', ${employeeId}::uuid, ${tok.hash}, 7) as r`,
         ])
         const meta = (issued[1] as Array<{ r: { expires_at?: string } }>)[0]?.r
+        const inviteUrl = buildInviteUrl(request, tok.raw)
+        const emailSent = await trySendInviteEmail({ to: parsed.email, name: `${parsed.first} ${parsed.last}`, role: 'employee', inviteUrl })
+        if (emailSent) {
+          await sql.transaction([
+            sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+            sql`select app.mark_invite_sent(${organizationId}::uuid, 'employee', ${employeeId}::uuid, 'email')`,
+          ]).catch(() => undefined)
+        }
         return json({
           ok: true,
           data: {
             id: employeeId,
             email: parsed.email,
             name: `${parsed.first} ${parsed.last}`,
-            inviteUrl: buildInviteUrl(request, tok.raw),
+            inviteUrl,
+            emailSent,
             expiresAt: meta?.expires_at ?? null,
           },
         })
@@ -166,13 +210,22 @@ export default async function handler(request: Request): Promise<Response> {
           sql`select app.issue_invite_token(${organizationId}::uuid, 'member', ${invitationId}::uuid, ${tok.hash}, 7) as r`,
         ])
         const meta = (issued[1] as Array<{ r: { expires_at?: string } }>)[0]?.r
+        const inviteUrl = buildInviteUrl(request, tok.raw)
+        const emailSent = await trySendInviteEmail({ to: parsed.email, role: parsed.role, inviteUrl })
+        if (emailSent) {
+          await sql.transaction([
+            sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+            sql`select app.mark_invite_sent(${organizationId}::uuid, 'member', ${invitationId}::uuid, 'email')`,
+          ]).catch(() => undefined)
+        }
         return json({
           ok: true,
           data: {
             id: invitationId,
             email: parsed.email,
             role: parsed.role,
-            inviteUrl: buildInviteUrl(request, tok.raw),
+            inviteUrl,
+            emailSent,
             expiresAt: meta?.expires_at ?? null,
           },
         })

@@ -310,15 +310,15 @@ type ActiveInvite = { kind: 'employee' | 'member'; targetId: string; email: stri
 function InviteBadge({ status, sentAt, sentVia }: { status: string; sentAt?: string | null; sentVia?: string | null }) {
   if (status === 'active') return <span className="wk-chip wk-ok">Activated</span>
   if (sentAt) {
-    const channel = sentVia === 'whatsapp' ? 'WhatsApp' : sentVia === 'email' ? 'Email' : 'Copied'
+    const channel = sentVia === 'whatsapp' ? 'WhatsApp' : sentVia === 'email' ? 'Email opened' : 'Copied'
     return (
       <div className="invite-status-cell">
-        <span className="wk-chip wk-warn">Sent · {channel}</span>
+        <span className="wk-chip wk-warn">{channel}</span>
         <small className="mono">{fmt(sentAt)}</small>
       </div>
     )
   }
-  return <span className="wk-chip wk-neutral">Not sent</span>
+  return <span className="wk-chip wk-neutral">Not shared</span>
 }
 
 function InviteLinkModal({
@@ -330,27 +330,32 @@ function InviteLinkModal({
   onShared: (via: 'copy' | 'whatsapp' | 'email') => void
   onClose: () => void
 }) {
-  const [copied, setCopied] = useState(false)
+  const [feedback, setFeedback] = useState('')
+  const subject = 'Your Registafy invitation'
   const shareText = `You've been invited to join Registafy${invite.role ? ` as ${invite.role.replace(/_/g, ' ')}` : ''}. Set up your account here: ${invite.url}`
+  const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(invite.email)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(shareText)}`
+  const mailtoUrl = `mailto:${encodeURIComponent(invite.email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(shareText)}`
+
   const copy = async () => {
-    try { await navigator.clipboard.writeText(invite.url); setCopied(true); setTimeout(() => setCopied(false), 2000) }
-    catch { /* fallback: user selects input manually */ }
+    try { await navigator.clipboard.writeText(invite.url) } catch { /* manual fallback */ }
     onShared('copy')
+    setFeedback('Link copied to clipboard.')
   }
+
   return (
     <div className="bio-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="invite-modal-title" onClick={onClose}>
       <div className="bio-modal" onClick={e => e.stopPropagation()}>
         <div className="bio-modal-head">
-          <h3 id="invite-modal-title">Send invite link</h3>
+          <h3 id="invite-modal-title">Share invite link</h3>
           <button type="button" className="wk-icon-btn" onClick={onClose} aria-label="Close"><X size={16} /></button>
         </div>
         <p className="wk-hint">
-          Share this one-time link with <b>{invite.email}</b>. It expires in 7 days and locks their sign-up to that exact email.
+          Send this one-time link to <b>{invite.email}</b>. It expires in 7 days and locks sign-up to that email.
         </p>
         <div className="invite-url-row">
           <input readOnly value={invite.url} onFocus={e => e.currentTarget.select()} aria-label="Invite link" />
           <button type="button" className="wk-btn wk-small" onClick={() => void copy()}>
-            <Copy size={14} /> {copied ? 'Copied' : 'Copy'}
+            <Copy size={14} /> Copy
           </button>
         </div>
         <div className="invite-share-row">
@@ -359,21 +364,34 @@ function InviteLinkModal({
             href={`https://wa.me/?text=${encodeURIComponent(shareText)}`}
             target="_blank"
             rel="noreferrer"
-            onClick={() => onShared('whatsapp')}
+            onClick={() => { onShared('whatsapp'); setFeedback('Opened WhatsApp. Click Send there, then close this window.') }}
           >
-            Send on WhatsApp
+            WhatsApp
           </a>
           <a
             className="wk-btn wk-ghost wk-small"
-            href={`mailto:${encodeURIComponent(invite.email)}?subject=${encodeURIComponent('Your Registafy invitation')}&body=${encodeURIComponent(shareText)}`}
-            onClick={() => onShared('email')}
+            href={gmailUrl}
+            target="_blank"
+            rel="noreferrer"
+            onClick={() => { onShared('email'); setFeedback('Opened Gmail compose. Click Send in Gmail, then close this window.') }}
           >
-            Send by email
+            Open in Gmail
+          </a>
+          <a
+            className="wk-btn wk-ghost wk-small"
+            href={mailtoUrl}
+            onClick={() => { onShared('email'); setFeedback('Opened your default mail app. If nothing opened, use Gmail or Copy.') }}
+          >
+            Email app
           </a>
         </div>
+        {feedback && <p className="wk-msg wk-msg-ok" style={{ margin: 0 }}>{feedback}</p>}
         <p className="wk-hint" style={{ fontSize: 12 }}>
-          Clicking Copy, WhatsApp, or Email marks this invite as <b>Sent</b> in your People table. Once they finish sign-up, it turns <b>Activated</b>.
+          Note: Registafy does not auto-send invite emails until a Brevo or Resend API key is added to Netlify — use WhatsApp, Gmail, or Copy above.
         </p>
+        <div className="bio-modal-actions">
+          <button type="button" className="wk-btn" onClick={onClose}>Done</button>
+        </div>
       </div>
     </div>
   )
@@ -1591,7 +1609,11 @@ export function WorkspaceApp({
   busy: boolean
 }) {
   const pages = NAV[role]
-  const [page, setPage] = useState<PageId>(pages[0])
+  const initialTab = (() => {
+    const t = new URLSearchParams(window.location.search).get('tab') as PageId | null
+    return t && pages.includes(t) ? t : pages[0]
+  })()
+  const [page, setPage] = useState<PageId>(initialTab)
   const [menuOpen, setMenuOpen] = useState(false)
   const ctx: Ctx = { token, organizationId, role }
   const title = LABEL[page][0]
@@ -1599,7 +1621,19 @@ export function WorkspaceApp({
   const go = (next: PageId) => {
     setPage(next)
     setMenuOpen(false)
+    const url = new URL(window.location.href)
+    url.searchParams.set('tab', next)
+    window.history.replaceState({}, '', url.pathname + url.search)
   }
+
+  useEffect(() => {
+    const onPop = () => {
+      const t = new URLSearchParams(window.location.search).get('tab') as PageId | null
+      if (t && pages.includes(t)) setPage(t)
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [pages])
 
   return (
     <div className="wk-app">
