@@ -1062,7 +1062,7 @@ function Roster({ ctx }: { ctx: Ctx }) {
               />
             </Field>
             <Field label="Date"><input required type="date" value={a.date} onChange={e => setA({ ...a, date: e.target.value })} /></Field>
-            <button className="wk-btn" disabled={assign.busy}>Assign</button>
+            <button className="wk-btn" disabled={assign.busy || !a.employeeId || !a.siteId || !a.shiftId}>Assign</button>
           </form>
           <Msg msg={assign.msg} />
         </Card>

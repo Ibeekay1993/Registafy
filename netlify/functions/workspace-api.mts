@@ -95,6 +95,7 @@ const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> 
   generateRoster: (sql, o, p) => {
     const empIds = Array.isArray(p.employeeIds) ? p.employeeIds.map(x => uuid(x)) : []
     const shiftIds = Array.isArray(p.shiftIds) ? p.shiftIds.map(x => uuid(x)) : []
+    if (empIds.length === 0 || shiftIds.length === 0) throw new Error('bad')
     const workDays = Array.isArray(p.workDays) ? p.workDays.map(d => int(d, 1, 7)) : [1, 2, 3, 4, 5]
     return sql`select app.generate_rotating_roster(${o}::uuid, ${empIds}::uuid[], ${uuid(p.siteId)}::uuid, ${shiftIds}::uuid[], ${date(p.startDate)}::date, ${int(p.weeks ?? 4, 1, 12)}, ${workDays}::integer[], ${p.stagger !== false}) as r`
   },

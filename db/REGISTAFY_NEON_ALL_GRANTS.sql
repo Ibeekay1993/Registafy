@@ -1,4 +1,4 @@
--- REGISTAFY combined least-privilege runtime grants (migrations 005, 010, 012, 014, 016).
+-- REGISTAFY combined least-privilege runtime grants (EXECUTE only; zero table access).
 
 begin;
 
@@ -94,5 +94,30 @@ do $$ declare f text; begin
            where n.nspname = 'app' and p.proname in ('issue_invite_token','preview_invite_token','accept_invite_token','revoke_invitation')
   loop execute format('grant execute on function %s to registafy_runtime', f); end loop;
 end $$;
+
+-- ========================================================================
+-- db/migrations/202612210019_runtime_grants_v6.sql
+-- ========================================================================
+
+-- Runtime EXECUTE grants for default automatic schedule (migration 018).
+grant execute on function app.get_default_schedule(uuid) to registafy_runtime;
+grant execute on function app.save_default_schedule(uuid, boolean, text, uuid, time, time, integer[], integer) to registafy_runtime;
+
+-- ========================================================================
+-- db/migrations/202612210021_runtime_grants_v7.sql
+-- ========================================================================
+
+-- Runtime EXECUTE grants for invite sent/activated tracking (migration 020).
+grant execute on function app.mark_invite_sent(uuid, text, uuid, text) to registafy_runtime;
+grant execute on function app.list_employees(uuid) to registafy_runtime;
+grant execute on function app.list_members(uuid) to registafy_runtime;
+
+-- ========================================================================
+-- db/migrations/202612210023_runtime_grants_v8.sql
+-- ========================================================================
+
+-- Runtime EXECUTE grants for automatic weekly shift rotation & worker schedule (migration 022).
+grant execute on function app.generate_rotating_roster(uuid, uuid[], uuid, uuid[], date, integer, integer[], boolean) to registafy_runtime;
+grant execute on function app.my_upcoming_shifts(uuid, integer) to registafy_runtime;
 
 commit;
