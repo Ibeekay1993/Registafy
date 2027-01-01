@@ -22,6 +22,7 @@ import {
   verifyEmailCode,
 } from './auth-client'
 import { WorkspaceApp, type Role } from './workspace'
+import { CustomSelect } from './components/CustomSelect'
 
 type AuthSession = { user: { id: string; name?: string | null; email?: string | null } }
 type Portal = 'workspace' | 'employee'
@@ -320,9 +321,6 @@ function OrgSignUpPage() {
                   <button className="btn-secondary full" type="button" disabled={resending} onClick={() => void handleResend()}>
                     {resending ? <LoaderCircle size={15} className="spin" /> : null} Resend code
                   </button>
-                  <button className="inline-link" type="button" onClick={() => navigate('/workspace')}>
-                    Already verified? Sign in
-                  </button>
                 </div>
               </form>
             )
@@ -604,7 +602,7 @@ function AcceptInvitePage() {
                 </form>
               )}
 
-              {error && <p className="notice notice-err" role="alert">{error}</p>}
+          {error && <p className="notice notice-err" role="alert">{error}</p>}
             </>
           )}
         </section>
@@ -621,6 +619,11 @@ function WorkspaceCreatePage() {
   const [displayName, setDisplayName] = useState('')
   const [slug, setSlug] = useState('')
   const [timezone, setTimezone] = useState('Africa/Lagos')
+  const [userEmail, setUserEmail] = useState('')
+  const [needsVerify, setNeedsVerify] = useState(false)
+  const [otp, setOtp] = useState('')
+  const [verifying, setVerifying] = useState(false)
+  const [notice, setNotice] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [created, setCreated] = useState(false)
@@ -629,8 +632,11 @@ function WorkspaceCreatePage() {
     let active = true
     const check = async () => {
       try {
-        const token = await getAccessToken()
-        if (active) setSignedIn(Boolean(token))
+        if (!authClient) return
+        const [sess, userRes] = await Promise.all([authClient.getSession({ forceFetch: true }), authClient.getUser()])
+        if (!active) return
+        setSignedIn(Boolean(sess.data?.session?.access_token))
+        setUserEmail(userRes.data?.user?.email?.toLowerCase() ?? '')
       } catch {
         if (active) setSignedIn(false)
       } finally {
@@ -643,8 +649,9 @@ function WorkspaceCreatePage() {
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    setError('')
-    const token = await getAccessToken()
+    setError(''); setNotice('')
+    const fresh = authClient ? await authClient.getSession({ forceFetch: true }) : null
+    const token = fresh?.data?.session?.access_token ?? await getAccessToken()
     if (!token) {
       setSignedIn(false)
       setError('Sign in before creating a workspace.')
@@ -658,17 +665,49 @@ function WorkspaceCreatePage() {
         credentials: 'omit',
         body: JSON.stringify({ legalName, displayName, slug, timezone }),
       })
-      const payload = await response.json().catch(() => ({})) as { ok?: boolean; error?: string; organizationId?: string }
+      const payload = await response.json().catch(() => ({})) as { ok?: boolean; code?: string; error?: string; organizationId?: string }
       if (!response.ok || !payload.ok || !payload.organizationId) {
+        if (payload.code === 'EMAIL_NOT_VERIFIED') {
+          setNeedsVerify(true)
+          setNotice(userEmail ? `Enter the 6-digit code sent to ${userEmail}, or send a new code.` : 'Verify your email with a 6-digit code below.')
+        }
         setError(payload.error || 'Could not create workspace.')
         return
       }
+      setNeedsVerify(false)
       setCreated(true)
       navigate(`/app/owner?organizationId=${encodeURIComponent(payload.organizationId)}`)
     } catch {
       setError('Network error while creating workspace.')
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  const sendCode = async () => {
+    if (!userEmail) return
+    setVerifying(true); setError(''); setNotice('')
+    try {
+      const res = await resendVerificationEmail(userEmail, `${window.location.origin}/workspace/create`)
+      if (!res.ok) setError(res.error)
+      else setNotice(`A new 6-digit code was sent to ${userEmail}.`)
+    } finally {
+      setVerifying(false)
+    }
+  }
+
+  const verifyCode = async () => {
+    if (!userEmail || otp.length < 6) return
+    setVerifying(true); setError(''); setNotice('')
+    try {
+      const res = await verifyEmailCode(userEmail, otp)
+      if (!res.ok) { setError(res.error); return }
+      setOtp('')
+      setNeedsVerify(false)
+      await authClient?.getSession({ forceFetch: true })
+      setNotice('Email verified. Click Create workspace to finish.')
+    } finally {
+      setVerifying(false)
     }
   }
 
@@ -724,19 +763,53 @@ function WorkspaceCreatePage() {
               </label>
               <label className="field">
                 <span>Timezone</span>
-                <select value={timezone} onChange={e => setTimezone(e.target.value)}>
-                  <option value="Africa/Lagos">Africa/Lagos (WAT)</option>
-                  <option value="Etc/UTC">UTC</option>
-                  <option value="Europe/London">Europe/London</option>
-                  <option value="America/New_York">America/New_York</option>
-                </select>
+                <CustomSelect
+                  value={timezone}
+                  onChange={setTimezone}
+                  ariaLabel="Timezone"
+                  options={[
+                    { value: 'Africa/Lagos', label: 'Africa/Lagos (WAT)', meta: 'Nigeria, West Africa' },
+                    { value: 'Etc/UTC', label: 'UTC', meta: 'Coordinated Universal Time' },
+                    { value: 'Europe/London', label: 'Europe/London', meta: 'GMT / BST' },
+                    { value: 'America/New_York', label: 'America/New_York', meta: 'EST / EDT' },
+                  ]}
+                />
               </label>
+              <p className="muted" style={{ fontSize: 12.5 }}>
+                You will add your office address, map pin, and geofence boundary right after in <b>Sites</b>.
+              </p>
               <button className="btn-primary full" type="submit" disabled={submitting || created}>
                 {submitting ? <><LoaderCircle size={16} className="spin" /> Creating</> : 'Create workspace'}
               </button>
             </form>
           )}
 
+          {needsVerify && (
+            <div className="otp-inline-box" style={{ marginTop: 16 }}>
+              <label className="field">
+                <span className="field-row">
+                  <span>6-digit verification code</span>
+                  <button type="button" className="inline-link" disabled={verifying} onClick={() => void sendCode()}>Send new code</button>
+                </span>
+                <div className="invite-url-row">
+                  <input
+                    className="otp-input mono"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    value={otp}
+                    onChange={e => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="000000"
+                  />
+                  <button className="btn-primary" type="button" disabled={verifying || otp.length < 6} onClick={() => void verifyCode()}>
+                    Verify
+                  </button>
+                </div>
+              </label>
+            </div>
+          )}
+
+          {notice && <p className="notice notice-ok" role="status">{notice}</p>}
           {error && <p className="notice notice-err" role="alert">{error}</p>}
 
           <div className="auth-links">

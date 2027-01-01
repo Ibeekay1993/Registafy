@@ -31,7 +31,13 @@ export function getConfig() {
     const jwks = new URL(jwksUrl)
     const base = new URL(authBaseUrl)
     if (jwks.protocol !== 'https:' || base.protocol !== 'https:') return null
-    return { databaseUrl, jwksUrl: jwks, issuer: base.origin, audience: base.origin }
+    return {
+      databaseUrl,
+      jwksUrl: jwks,
+      authBaseUrl: authBaseUrl.replace(/\/+$/, ''),
+      issuer: base.origin,
+      audience: base.origin,
+    }
   } catch {
     return null
   }
@@ -59,6 +65,32 @@ export function getAccessConfigError(): { code: string; error: string } | null {
   return null
 }
 
+async function fetchLiveUserVerification(
+  authBaseUrl: string,
+  token: string,
+  expectedSubject: string,
+): Promise<{ emailVerified: boolean; email: string } | null> {
+  try {
+    const res = await fetch(`${authBaseUrl}/get-session`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      cache: 'no-store',
+    })
+    if (!res.ok) return null
+    const data = await res.json().catch(() => null) as {
+      user?: { id?: string; email?: string; emailVerified?: boolean; email_verified?: boolean }
+    } | null
+    const user = data?.user
+    if (!user || user.id !== expectedSubject) return null
+    return {
+      emailVerified: user.emailVerified === true || user.email_verified === true,
+      email: typeof user.email === 'string' ? user.email.trim().toLowerCase() : '',
+    }
+  } catch {
+    return null
+  }
+}
+
 export async function verifyIdentity(
   request: Request,
   config: NonNullable<ReturnType<typeof getConfig>>,
@@ -74,11 +106,28 @@ export async function verifyIdentity(
     algorithms: ['EdDSA'],
   })
   if (typeof payload.sub !== 'string' || !payload.sub) return null
-  const claims = payload as JWTPayload & { email?: unknown; email_verified?: unknown; name?: unknown }
+  const claims = payload as JWTPayload & {
+    email?: unknown
+    email_verified?: unknown
+    emailVerified?: unknown
+    name?: unknown
+  }
+  let email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : ''
+  // Neon Better Auth may emit camelCase `emailVerified`, snake_case `email_verified`, or omit it.
+  let emailVerified = claims.email_verified === true || claims.emailVerified === true
+
+  if (!emailVerified || !email) {
+    const live = await fetchLiveUserVerification(config.authBaseUrl, token, payload.sub)
+    if (live) {
+      if (live.emailVerified) emailVerified = true
+      if (!email && live.email) email = live.email
+    }
+  }
+
   return {
     subject: payload.sub,
-    email: typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '',
-    emailVerified: claims.email_verified === true,
+    email,
+    emailVerified,
     name: typeof claims.name === 'string' ? claims.name.trim() : '',
   }
 }

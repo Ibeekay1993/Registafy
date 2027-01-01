@@ -22,6 +22,8 @@ import {
   X,
 } from 'lucide-react'
 import { BiometricsPanel, CameraFaceCapture, enrollBiometric, isPlatformBiometricSupported, listBiometrics, verifyBiometric } from './biometrics'
+import { CustomSelect } from './components/CustomSelect'
+import { SiteMapPicker } from './components/SiteMapPicker'
 
 export type Role = 'owner' | 'admin' | 'hr_manager' | 'supervisor' | 'auditor' | 'employee'
 type Row = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -417,12 +419,17 @@ function People({ ctx }: { ctx: Ctx }) {
             <form className="wk-form wk-inline" onSubmit={e => void submitInv(e)} style={{ marginBottom: 16 }}>
               <Field label="Email"><input required type="email" value={inv.email} onChange={e => setInv({ ...inv, email: e.target.value })} placeholder="name@company.com" /></Field>
               <Field label="Role">
-                <select value={inv.role} onChange={e => setInv({ ...inv, role: e.target.value })}>
-                  <option value="supervisor">Supervisor</option>
-                  <option value="hr_manager">HR manager</option>
-                  <option value="auditor">Auditor</option>
-                  {ctx.role === 'owner' && <option value="admin">Admin</option>}
-                </select>
+                <CustomSelect
+                  value={inv.role}
+                  onChange={role => setInv({ ...inv, role })}
+                  ariaLabel="Role"
+                  options={[
+                    { value: 'supervisor', label: 'Supervisor', meta: 'Review attendance & assign shifts' },
+                    { value: 'hr_manager', label: 'HR manager', meta: 'Manage staff, sites & roster' },
+                    { value: 'auditor', label: 'Auditor', meta: 'Read-only attendance & audit log' },
+                    ...(ctx.role === 'owner' ? [{ value: 'admin', label: 'Admin', meta: 'Full workspace management' }] : []),
+                  ]}
+                />
               </Field>
               <button className="wk-btn" disabled={formBusy}>Create invite link</button>
             </form>
@@ -530,11 +537,6 @@ function Sites({ ctx }: { ctx: Ctx }) {
   const act = useAction(ctx, () => void reload())
   const canManage = MANAGE_PEOPLE.includes(ctx.role)
   const [f, setF] = useState({ name: '', address: '', latitude: '', longitude: '', radius: '100', accuracyLimit: '50' })
-  const locate = () => navigator.geolocation?.getCurrentPosition(p => setF(s => ({
-    ...s,
-    latitude: p.coords.latitude.toFixed(6),
-    longitude: p.coords.longitude.toFixed(6),
-  })))
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (await act.run('createSite', {
@@ -554,14 +556,24 @@ function Sites({ ctx }: { ctx: Ctx }) {
       {canManage && (
         <Card title="Add site">
           <form className="wk-form" onSubmit={e => void submit(e)}>
-            <Field label="Name"><input required value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="Head Office" /></Field>
-            <Field label="Address"><input value={f.address} onChange={e => setF({ ...f, address: e.target.value })} /></Field>
-            <Field label="Latitude"><input required inputMode="decimal" value={f.latitude} onChange={e => setF({ ...f, latitude: e.target.value })} /></Field>
-            <Field label="Longitude"><input required inputMode="decimal" value={f.longitude} onChange={e => setF({ ...f, longitude: e.target.value })} /></Field>
+            <Field label="Name"><input required value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="Ibadan HQ" /></Field>
+            <Field label="Address"><input value={f.address} onChange={e => setF({ ...f, address: e.target.value })} placeholder="Street, area, city" /></Field>
+            <Field label="Latitude"><input required inputMode="decimal" value={f.latitude} onChange={e => setF({ ...f, latitude: e.target.value })} placeholder="7.377500" /></Field>
+            <Field label="Longitude"><input required inputMode="decimal" value={f.longitude} onChange={e => setF({ ...f, longitude: e.target.value })} placeholder="3.947000" /></Field>
             <Field label="Radius (m)"><input required type="number" min={25} max={5000} value={f.radius} onChange={e => setF({ ...f, radius: e.target.value })} /></Field>
             <Field label="Max GPS error (m)"><input required type="number" min={5} max={500} value={f.accuracyLimit} onChange={e => setF({ ...f, accuracyLimit: e.target.value })} /></Field>
+            <SiteMapPicker
+              latitude={f.latitude}
+              longitude={f.longitude}
+              radius={Number(f.radius) || 100}
+              onPick={({ lat, lng, address }) => setF(prev => ({
+                ...prev,
+                latitude: lat.toFixed(6),
+                longitude: lng.toFixed(6),
+                ...(address && !prev.address ? { address: address.slice(0, 200) } : {}),
+              }))}
+            />
             <div className="wk-actions">
-              <button type="button" className="wk-btn wk-ghost" onClick={locate}>Use current location</button>
               <button className="wk-btn" disabled={act.busy}>Add site</button>
             </div>
           </form>
@@ -636,22 +648,31 @@ function Roster({ ctx }: { ctx: Ctx }) {
         <Card title="Assign shift">
           <form className="wk-form wk-inline" onSubmit={e => { e.preventDefault(); void assign.run('assignShift', a, 'Shift assigned') }}>
             <Field label="Employee">
-              <select required value={a.employeeId} onChange={e => setA({ ...a, employeeId: e.target.value })}>
-                <option value="">Select</option>
-                {(emp.data ?? []).filter(x => x.status === 'active').map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
-              </select>
+              <CustomSelect
+                value={a.employeeId}
+                onChange={employeeId => setA({ ...a, employeeId })}
+                ariaLabel="Employee"
+                placeholder="Select employee"
+                options={(emp.data ?? []).filter(x => x.status === 'active').map(x => ({ value: x.id, label: x.name, meta: x.employee_number }))}
+              />
             </Field>
             <Field label="Site">
-              <select required value={a.siteId} onChange={e => setA({ ...a, siteId: e.target.value })}>
-                <option value="">Select</option>
-                {(sites.data ?? []).filter(x => x.status === 'active').map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
-              </select>
+              <CustomSelect
+                value={a.siteId}
+                onChange={siteId => setA({ ...a, siteId })}
+                ariaLabel="Site"
+                placeholder="Select site"
+                options={(sites.data ?? []).filter(x => x.status === 'active').map(x => ({ value: x.id, label: x.name, meta: x.address || undefined }))}
+              />
             </Field>
             <Field label="Shift">
-              <select required value={a.shiftId} onChange={e => setA({ ...a, shiftId: e.target.value })}>
-                <option value="">Select</option>
-                {(shifts.data ?? []).map(x => <option key={x.id} value={x.id}>{x.name} {x.start}–{x.end}</option>)}
-              </select>
+              <CustomSelect
+                value={a.shiftId}
+                onChange={shiftId => setA({ ...a, shiftId })}
+                ariaLabel="Shift"
+                placeholder="Select shift"
+                options={(shifts.data ?? []).map(x => ({ value: x.id, label: x.name, meta: `${x.start}–${x.end}` }))}
+              />
             </Field>
             <Field label="Date"><input required type="date" value={a.date} onChange={e => setA({ ...a, date: e.target.value })} /></Field>
             <button className="wk-btn" disabled={assign.busy}>Assign</button>
