@@ -242,6 +242,18 @@ const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> 
   myToday: (sql, o) => sql`select app.my_today(${o}::uuid) as r`,
   myUpcoming: (sql, o) => sql`select app.my_upcoming_shifts(${o}::uuid, 14) as r`,
   myAttendance: (sql, o) => sql`select app.my_attendance(${o}::uuid, 30) as r`,
+  myFaceProfile: (sql, o) => sql`select app.get_my_face_profile(${o}::uuid) as r`,
+  saveMyFacePhoto: (sql, o, p) => {
+    const dataUrl = typeof p.dataUrl === 'string' ? p.dataUrl.trim() : ''
+    const sha256 = typeof p.sha256 === 'string' ? p.sha256.trim().toLowerCase() : ''
+    if (!dataUrl.startsWith('data:image/jpeg;base64,') || dataUrl.length < 200 || dataUrl.length > 80000) throw new Error('bad')
+    if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('bad')
+    if (p.consent !== true) throw new Error('bad')
+    return sql`select app.save_my_face_photo(${o}::uuid, ${dataUrl}, ${sha256}, true) as r`
+  },
+  deleteMyFacePhoto: (sql, o) => sql`select app.delete_my_face_photo(${o}::uuid) as r`,
+  employeeFaceStatus: (sql, o) => sql`select app.list_employee_face_status(${o}::uuid) as r`,
+  employeeFacePhoto: (sql, o, p) => sql`select app.get_employee_face_photo(${o}::uuid, ${uuid(p.employeeId)}::uuid) as r`,
 }
 
 export default async function handler(request: Request): Promise<Response> {

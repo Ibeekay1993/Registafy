@@ -23,7 +23,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { BiometricsPanel, CameraFaceCapture, enrollBiometric, isPlatformBiometricSupported, listBiometrics, verifyBiometric } from './biometrics'
+import { BiometricsPanel, CameraFaceCapture, FaceProfileCard, enrollBiometric, friendlyBioError, isPlatformBiometricSupported, listBiometrics, verifyBiometric } from './biometrics'
 import { CustomSelect } from './components/CustomSelect'
 import { InstallAppButton } from './components/InstallAppButton'
 import { SkeletonRows } from './components/LoadingState'
@@ -468,11 +468,20 @@ function InviteLinkModal({
 function People({ ctx }: { ctx: Ctx }) {
   const emp = useLoad<Row[]>(ctx, 'employees')
   const mem = useLoad(ctx, 'members')
+  const faceStats = useLoad<Array<{ employee_id: string; enrolled: boolean; updated_at?: string }>>(ctx, 'employeeFaceStatus')
   const canManage = MANAGE_PEOPLE.includes(ctx.role)
   const canInvite = ctx.role === 'owner' || ctx.role === 'admin'
   const statusAct = useAction(ctx, () => void emp.reload())
   const invite = useAction(ctx, () => void mem.reload())
   const [latestInvite, setLatestInvite] = useState<ActiveInvite | null>(null)
+  const [facePreview, setFacePreview] = useState<{ name: string; url: string; updatedAt?: string } | null>(null)
+  const faceMap = new Set((faceStats.data ?? []).filter(x => x.enrolled).map(x => x.employee_id))
+  const viewFacePhoto = async (empId: string, empName: string) => {
+    try {
+      const out = await api<{ enrolled: boolean; photo_data_url?: string; updated_at?: string }>(ctx, 'employeeFacePhoto', { employeeId: empId })
+      if (out?.enrolled && out.photo_data_url) setFacePreview({ name: empName, url: out.photo_data_url, updatedAt: out.updated_at })
+    } catch { /* ignore */ }
+  }
   const [linkBusy, setLinkBusy] = useState<string | null>(null)
   const [formBusy, setFormBusy] = useState(false)
   const [empMsg, setEmpMsg] = useState<{ ok: boolean; text: string } | null>(null)
@@ -560,6 +569,23 @@ function People({ ctx }: { ctx: Ctx }) {
           onClose={() => setLatestInvite(null)}
         />
       )}
+      {facePreview && (
+        <div className="bio-modal-backdrop" role="dialog" aria-modal="true" onClick={() => setFacePreview(null)}>
+          <div className="bio-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 340, textAlign: 'center' }}>
+            <div className="bio-modal-head">
+              <h3>{facePreview.name}</h3>
+              <button type="button" className="wk-icon-btn" onClick={() => setFacePreview(null)} aria-label="Close"><X size={16} /></button>
+            </div>
+            <img src={facePreview.url} alt={`${facePreview.name} reference`} style={{ width: 220, height: 220, borderRadius: 12, objectFit: 'cover', margin: '0 auto' }} />
+            <p className="wk-hint" style={{ fontSize: 12 }}>
+              Enrolled reference photo{facePreview.updatedAt ? ` · ${fmt(facePreview.updatedAt)}` : ''}.
+            </p>
+            <div className="bio-modal-actions" style={{ justifyContent: 'center' }}>
+              <button type="button" className="wk-btn" onClick={() => setFacePreview(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {canManage && (
         <Card title="Add employee">
@@ -583,7 +609,7 @@ function People({ ctx }: { ctx: Ctx }) {
           <div className="wk-scroll">
             <table className="wk-table">
               <thead>
-                <tr><th>No.</th><th>Name</th><th>Email</th><th>Department</th><th>Invite status</th>{canManage && <th />}</tr>
+                <tr><th>No.</th><th>Name</th><th>Email</th><th>Department</th><th>Face photo</th><th>Invite status</th>{canManage && <th />}</tr>
               </thead>
               <tbody>
                 {emp.data.map(r => (
@@ -592,6 +618,15 @@ function People({ ctx }: { ctx: Ctx }) {
                     <td>{r.name}</td>
                     <td>{r.work_email}</td>
                     <td>{r.department ?? ''}</td>
+                    <td>
+                      {faceMap.has(r.id) ? (
+                        <button type="button" className="wk-row-link" onClick={() => void viewFacePhoto(r.id, r.name)}>
+                          <span className="wk-chip wk-ok">Added</span>
+                        </button>
+                      ) : (
+                        <span className="wk-chip wk-neutral">Missing</span>
+                      )}
+                    </td>
                     <td><InviteBadge status={r.status} sentAt={r.invite_sent_at} sentVia={r.invite_sent_via} /></td>
                     {canManage && (
                       <td className="wk-align-right">
@@ -1353,6 +1388,7 @@ function Audit({ ctx }: { ctx: Ctx }) {
 function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
   const { data, error, loading, reload } = useLoad(ctx, 'myToday')
   const upcoming = useLoad<Row[]>(ctx, 'myUpcoming')
+  const faceProfile = useLoad<{ enrolled: boolean; applicable?: boolean }>(ctx, 'myFaceProfile')
   const [bioCount, setBioCount] = useState(0)
   const [bioSupported, setBioSupported] = useState(false)
   const [bioVer, setBioVer] = useState<{ verificationId: string; deviceLabel: string } | null>(null)
@@ -1381,8 +1417,7 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
       const verified = await verifyBiometric(ctx.token, eventType, ctx.organizationId)
       setBioVer(verified)
     } catch (e) {
-      const text = e instanceof Error ? e.message : 'Biometric verification failed'
-      setResult({ tone: 'bad', lines: [/NotAllowedError|AbortError/i.test(text) ? 'Fingerprint or Face ID cancelled.' : text] })
+      setResult({ tone: 'bad', lines: [friendlyBioError(e, 'Biometric verification failed.')] })
     } finally {
       setBioBusy(false)
     }
@@ -1439,6 +1474,17 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
   return (
     <>
       <State loading={loading} error={error} />
+      {data && faceProfile.data && faceProfile.data.applicable !== false && !faceProfile.data.enrolled && (
+        <div className="face-prompt-banner" role="status">
+          <div>
+            <b>Complete your profile</b>
+            <span>Add a reference face photo so your organisation can verify your identity during check-ins.</span>
+          </div>
+          <button type="button" className="wk-btn wk-small" onClick={() => go('security')}>
+            <Camera size={14} /> Add photo
+          </button>
+        </div>
+      )}
       {data && (
         <div className="wk-today-grid">
           <section className="wk-card wk-checkin-hero">
@@ -1503,6 +1549,7 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
               <div className="wk-list-row"><span>Employee</span><b>{data.employee.name}</b></div>
               <div className="wk-list-row"><span>ID</span><b className="mono">{data.employee.number}</b></div>
               <div className="wk-list-row"><span>Biometrics</span><button className="wk-row-link" onClick={() => go('security')}>{bioCount > 0 ? `${bioCount} linked` : 'Set up'}</button></div>
+              <div className="wk-list-row"><span>Face photo</span><button className="wk-row-link" onClick={() => go('security')}>{faceProfile.data?.enrolled ? 'Added' : 'Add photo'}</button></div>
             </div>
           </section>
 
@@ -1803,7 +1850,12 @@ export function WorkspaceApp({
         {page === 'audit' && <Audit ctx={ctx} />}
         {page === 'today' && <Today ctx={ctx} go={go} />}
         {page === 'history' && <HistoryPage ctx={ctx} />}
-        {page === 'security' && <BiometricsPanel token={token} organizationId={organizationId} />}
+        {page === 'security' && (
+          <div style={{ display: 'grid', gap: 16 }}>
+            <FaceProfileCard token={token} organizationId={organizationId} onUpdated={() => clearOrgCache(organizationId)} />
+            <BiometricsPanel token={token} organizationId={organizationId} />
+          </div>
+        )}
         {page === 'plans' && <Plans orgName={orgName} />}
       </main>
     </div>
