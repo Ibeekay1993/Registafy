@@ -50,7 +50,7 @@ type Page =
 function resolvePage(pathname: string, hostname: string): Page {
   const path = pathname.replace(/\/+$/, '') || '/'
   if (path === '/privacy') return 'privacy'
-  if (path === '/accept-invite' || path === '/invite') return 'accept-invite'
+  if (path === '/accept-invite' || path === '/invite' || path === '/join') return 'accept-invite'
   if (path === '/workspace/create') return 'workspace-create'
   if (path === '/workspace/sign-up' || path === '/workspace/signup' || path === '/workspace/register') return 'workspace-signup'
   if (path === '/employee/sign-up' || path === '/employee/signup' || path === '/sign-up' || path === '/signup') return 'employee-invite-only'
@@ -433,8 +433,11 @@ function EmployeeInviteOnlyPage() {
             <p className="muted">Employee accounts cannot be created publicly. Open the invite link sent to you by your organisation.</p>
           </div>
           <div className="auth-btn-stack">
-            <a className="btn-primary full" href="/employee" onClick={e => { e.preventDefault(); navigate('/employee') }}>
-              Employee sign in <ArrowRight size={16} />
+            <a className="btn-primary full" href="/accept-invite" onClick={e => { e.preventDefault(); navigate('/accept-invite') }}>
+              Enter 6-digit invite code <ArrowRight size={16} />
+            </a>
+            <a className="btn-secondary full" href="/employee" onClick={e => { e.preventDefault(); navigate('/employee') }}>
+              Employee sign in
             </a>
             <a className="btn-secondary full" href="/workspace/sign-up" onClick={e => { e.preventDefault(); navigate('/workspace/sign-up') }}>
               Register an organisation
@@ -461,36 +464,58 @@ type InvitePreview = {
 
 function AcceptInvitePage() {
   const token = useMemo(() => new URLSearchParams(window.location.search).get('token')?.trim() || '', [])
+  const initialCode = useMemo(() => (new URLSearchParams(window.location.search).get('code') || '').replace(/\D/g, '').slice(0, 6), [])
+  const [inviteCode, setInviteCode] = useState(initialCode)
+  const [activeCode, setActiveCode] = useState(initialCode)
   const [preview, setPreview] = useState<InvitePreview | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(Boolean(token || initialCode.length === 6))
+  const [lookupBusy, setLookupBusy] = useState(false)
   const [sessionEmail, setSessionEmail] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [existingAccount, setExistingAccount] = useState(false)
+  const [needsOtp, setNeedsOtp] = useState(false)
+  const [otp, setOtp] = useState('')
+  const [notice, setNotice] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+
+  const invalidReason: Record<string, string> = {
+    missing: 'Enter your 6-digit invite code or open the invite link from your organisation.',
+    invalid_code: 'Enter a valid 6-digit invite code.',
+    not_found: 'This invitation link or code is not valid.',
+    used: 'This invitation has already been used.',
+    revoked: 'This invitation was revoked by the organisation.',
+    expired: 'This invitation has expired. Ask your organisation for a new one.',
+    rate_limited: 'Too many attempts. Wait 15 minutes and try again.',
+    org_unavailable: 'This organisation workspace is currently unavailable.',
+  }
+
+  const applyPreview = (data: InvitePreview, currentEmail: string | null) => {
+    setPreview(data)
+    if (data.first_name || data.last_name) {
+      setName(`${data.first_name ?? ''} ${data.last_name ?? ''}`.trim())
+    }
+    setSessionEmail(currentEmail)
+  }
 
   useEffect(() => {
     let active = true
     const init = async () => {
-      if (!token) {
-        if (active) { setPreview({ valid: false, reason: 'missing' }); setLoading(false) }
+      if (!token && initialCode.length !== 6) {
+        if (active) setLoading(false)
         return
       }
       try {
+        const qs = token ? `token=${encodeURIComponent(token)}` : `code=${encodeURIComponent(initialCode)}`
         const [res, userRes] = await Promise.all([
-          fetch(`/api/invite?token=${encodeURIComponent(token)}`, { cache: 'no-store' }),
+          fetch(`/api/invite?${qs}`, { cache: 'no-store' }),
           authClient ? authClient.getUser().catch(() => null) : Promise.resolve(null),
         ])
         const data = await res.json().catch(() => ({ valid: false, reason: 'error' })) as InvitePreview
         if (!active) return
-        setPreview(data)
-        if (data.first_name || data.last_name) {
-          setName(`${data.first_name ?? ''} ${data.last_name ?? ''}`.trim())
-        }
-        const currentEmail = userRes?.data?.user?.email?.toLowerCase() ?? null
-        setSessionEmail(currentEmail)
+        applyPreview(data, userRes?.data?.user?.email?.toLowerCase() ?? null)
       } catch {
         if (active) setPreview({ valid: false, reason: 'error' })
       } finally {
@@ -499,14 +524,42 @@ function AcceptInvitePage() {
     }
     void init()
     return () => { active = false }
-  }, [token])
+  }, [token, initialCode])
+
+  const lookupCode = async (e: FormEvent) => {
+    e.preventDefault()
+    const clean = inviteCode.replace(/\D/g, '')
+    if (clean.length !== 6) {
+      setError('Enter the 6-digit invite code from your organisation.')
+      return
+    }
+    setError(''); setNotice(''); setLookupBusy(true)
+    try {
+      const [res, userRes] = await Promise.all([
+        fetch(`/api/invite?code=${encodeURIComponent(clean)}`, { cache: 'no-store' }),
+        authClient ? authClient.getUser().catch(() => null) : Promise.resolve(null),
+      ])
+      const data = await res.json().catch(() => ({ valid: false, reason: 'error' })) as InvitePreview & { error?: string }
+      if (!data.valid) {
+        setError(data.error || invalidReason[data.reason || ''] || 'That 6-digit code could not be found.')
+        return
+      }
+      setActiveCode(clean)
+      applyPreview(data, userRes?.data?.user?.email?.toLowerCase() ?? null)
+    } catch {
+      setError('Could not check your invite code. Try again.')
+    } finally {
+      setLookupBusy(false)
+    }
+  }
 
   const redeem = async (accessToken: string) => {
+    const body = token ? { token } : { code: activeCode }
     const res = await fetch('/api/invite', {
       method: 'POST',
       credentials: 'omit',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token }),
+      body: JSON.stringify(body),
     })
     const payload = await res.json().catch(() => ({})) as { ok?: boolean; error?: string; organization_id?: string; dashboard_path?: string }
     if (!res.ok || !payload.ok || !payload.organization_id) {
@@ -518,12 +571,19 @@ function AcceptInvitePage() {
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     if (!preview?.email || !authClient) return
-    setError('')
+    setError(''); setNotice('')
     setSubmitting(true)
     try {
       if (existingAccount) {
         const signIn = await authClient.signInWithPassword({ email: preview.email, password })
-        if (signIn.error) throw new Error(signIn.error.message || 'Invalid password.')
+        if (signIn.error) {
+          if (/verif/i.test(signIn.error.message || '')) {
+            setNeedsOtp(true)
+            setNotice(`Enter the 6-digit email verification code sent to ${preview.email}.`)
+            return
+          }
+          throw new Error(signIn.error.message || 'Invalid password.')
+        }
       } else {
         if (password.length < 8) throw new Error('Password must be at least 8 characters.')
         if (password !== confirmPassword) throw new Error('Passwords do not match.')
@@ -531,7 +591,7 @@ function AcceptInvitePage() {
           name: name.trim() || preview.email.split('@')[0],
           email: preview.email,
           password,
-          callbackURL: `${window.location.origin}/accept-invite?token=${encodeURIComponent(token)}`,
+          callbackURL: token ? `${window.location.origin}/accept-invite?token=${encodeURIComponent(token)}` : `${window.location.origin}/accept-invite?code=${encodeURIComponent(activeCode)}`,
         })
         if (!reg.ok) {
           if (/already exists/i.test(reg.error)) {
@@ -543,18 +603,47 @@ function AcceptInvitePage() {
         if (!reg.hasSession) {
           const signIn = await authClient.signInWithPassword({ email: preview.email, password })
           if (signIn.error) {
-            throw new Error('Account created. Check your email to verify, then reopen this invite link.')
+            setNeedsOtp(true)
+            setNotice(`We sent a 6-digit verification code to ${preview.email}. Enter it below to finish activating your account.`)
+            return
           }
         }
       }
       const accessToken = await getAccessToken()
-      if (!accessToken) throw new Error('Could not establish session. Verify your email, then reopen this link.')
+      if (!accessToken) throw new Error('Could not establish session. Verify your email, then try again.')
       await redeem(accessToken)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not join organisation.')
     } finally {
       setSubmitting(false)
     }
+  }
+
+  const handleVerifyOtp = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!preview?.email || !authClient) return
+    setError(''); setNotice(''); setSubmitting(true)
+    try {
+      const checked = await verifyEmailCode(preview.email, otp.trim())
+      if (!checked.ok) throw new Error(checked.error)
+      const signIn = await authClient.signInWithPassword({ email: preview.email, password })
+      if (signIn.error) throw new Error(signIn.error.message || 'Email verified. Enter your password to continue.')
+      const accessToken = await getAccessToken()
+      if (!accessToken) throw new Error('Could not establish session. Please sign in again.')
+      await redeem(accessToken)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid verification code.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleResendOtp = async () => {
+    if (!preview?.email) return
+    setError(''); setNotice('')
+    const sent = await resendVerificationEmail(preview.email)
+    if (sent.ok) setNotice(`A fresh verification code was sent to ${preview.email}.`)
+    else setError(sent.error)
   }
 
   const handleAcceptSignedIn = async () => {
@@ -575,30 +664,57 @@ function AcceptInvitePage() {
     setSessionEmail(null)
   }
 
-  const invalidReason: Record<string, string> = {
-    missing: 'No invitation token was included in this link.',
-    not_found: 'This invitation link is not valid.',
-    used: 'This invitation link has already been used.',
-    revoked: 'This invitation link was revoked by the organisation.',
-    expired: 'This invitation link has expired. Ask your organisation for a new link.',
-    org_unavailable: 'This organisation workspace is currently unavailable.',
-  }
-
   return (
     <div className="page">
       <EntryHeader />
       <main className="auth-wrap">
         <section className="auth-card">
           {loading ? (
-            <div className="loading-row"><LoaderCircle size={16} className="spin" /> Checking invite link</div>
-          ) : !preview?.valid ? (
+            <div className="loading-row"><LoaderCircle size={16} className="spin" /> Checking invitation</div>
+          ) : !preview ? (
+            <>
+              <div className="auth-card-head">
+                <span className="portal-row-icon"><CircleUserRound size={18} strokeWidth={1.6} /></span>
+                <h1>Join with invite code</h1>
+                <p className="muted">Enter the 6-digit code from your organisation to find your account and create your password.</p>
+              </div>
+              <form className="form" onSubmit={e => void lookupCode(e)}>
+                <label className="field">
+                  <span>6-digit invite code</span>
+                  <input
+                    className="otp-input mono"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    placeholder="000000"
+                    value={inviteCode}
+                    onChange={e => setInviteCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    required
+                  />
+                </label>
+                <button className="btn-primary full" type="submit" disabled={lookupBusy || inviteCode.length !== 6}>
+                  {lookupBusy ? <LoaderCircle size={16} className="spin" /> : null}
+                  Continue <ArrowRight size={16} />
+                </button>
+              </form>
+              {error && <p className="notice notice-err" role="alert">{error}</p>}
+              <div className="auth-links">
+                <a href="/employee" onClick={e => { e.preventDefault(); navigate('/employee') }}>Already activated? Sign in</a>
+              </div>
+            </>
+          ) : !preview.valid ? (
             <div className="auth-state-box">
               <span className="portal-row-icon"><CircleUserRound size={18} strokeWidth={1.6} /></span>
               <h1>Invite unavailable</h1>
-              <p>{invalidReason[preview?.reason || ''] || 'This invitation link cannot be used.'}</p>
-              <a className="btn-primary full" href="/employee" onClick={e => { e.preventDefault(); navigate('/employee') }}>
-                Go to sign in
-              </a>
+              <p>{invalidReason[preview.reason || ''] || 'This invitation cannot be used.'}</p>
+              <div className="auth-btn-stack">
+                <button type="button" className="btn-primary full" onClick={() => { setPreview(null); setActiveCode(''); setInviteCode(''); setError('') }}>
+                  Try a 6-digit code
+                </button>
+                <a className="btn-secondary full" href="/employee" onClick={e => { e.preventDefault(); navigate('/employee') }}>
+                  Go to sign in
+                </a>
+              </div>
             </div>
           ) : (
             <>
@@ -624,6 +740,28 @@ function AcceptInvitePage() {
                     <LogOut size={15} /> Sign out to switch account
                   </button>
                 </div>
+              ) : needsOtp ? (
+                <form className="form" onSubmit={e => void handleVerifyOtp(e)}>
+                  <label className="field">
+                    <span>Email verification code</span>
+                    <input
+                      className="otp-input mono"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      placeholder="000000"
+                      value={otp}
+                      onChange={e => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      required
+                    />
+                  </label>
+                  <button className="btn-primary full" type="submit" disabled={submitting || otp.length !== 6}>
+                    {submitting ? <LoaderCircle size={16} className="spin" /> : null} Verify & activate account
+                  </button>
+                  <button className="inline-link" type="button" onClick={() => void handleResendOtp()}>
+                    Resend email code
+                  </button>
+                </form>
               ) : (
                 <form className="form" onSubmit={e => void handleSubmit(e)}>
                   <label className="field">
@@ -656,7 +794,8 @@ function AcceptInvitePage() {
                 </form>
               )}
 
-          {error && <p className="notice notice-err" role="alert">{error}</p>}
+              {notice && <p className="notice notice-ok" role="status">{notice}</p>}
+              {error && <p className="notice notice-err" role="alert">{error}</p>}
             </>
           )}
         </section>
@@ -1190,7 +1329,9 @@ function LoginPage({ portal }: { portal: Portal }) {
           {!session && (
             <div className="auth-links">
               {isEmployee ? (
-                <span className="muted-inline">Invited? Use the link from your organisation</span>
+                <a href="/accept-invite" onClick={e => { e.preventDefault(); navigate('/accept-invite') }}>
+                  Have a 6-digit invite code?
+                </a>
               ) : (
                 <a href="/workspace/sign-up" onClick={e => { e.preventDefault(); navigate('/workspace/sign-up') }}>
                   Register organisation

@@ -12,7 +12,7 @@ from (values
   ('organizations'), ('organization_memberships'), ('employees'),
   ('sites'), ('shifts'), ('shift_assignments'), ('attendance_events'),
   ('attendance_reviews'), ('audit_events'), ('devices'), ('device_challenges'),
-  ('early_leave_requests'), ('member_invitations'), ('invite_tokens'), ('organization_schedules'),
+  ('early_leave_requests'), ('member_invitations'), ('invite_tokens'), ('invite_code_attempts'), ('organization_schedules'),
   ('biometric_credentials'), ('biometric_challenges'), ('biometric_verifications'), ('attendance_evidence')
 ) as t(tablename)
 union all

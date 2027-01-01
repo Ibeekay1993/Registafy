@@ -717,6 +717,23 @@ button, input, select { font-family: inherit; }
 .invite-box-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; color: var(--ok-ink); }
 .invite-box-head span { display: inline-flex; align-items: center; gap: 8px; }
 .invite-url-row { display: flex; gap: 8px; }
+.invite-code-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+.invite-code-digits {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
 .invite-url-row input {
   flex: 1;
   min-width: 0;

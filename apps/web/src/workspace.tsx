@@ -305,7 +305,16 @@ function Overview({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
 }
 
 /* ---------------- People ---------------- */
-type ActiveInvite = { kind: 'employee' | 'member'; targetId: string; email: string; url: string; role?: string; emailSent?: boolean }
+type ActiveInvite = {
+  kind: 'employee' | 'member'
+  targetId: string
+  email: string
+  url: string
+  joinUrl?: string | null
+  inviteCode?: string | null
+  role?: string
+  emailSent?: boolean
+}
 
 function InviteBadge({ status, sentAt, sentVia }: { status: string; sentAt?: string | null; sentVia?: string | null }) {
   if (status === 'active') return <span className="wk-chip wk-ok">Activated</span>
@@ -332,14 +341,18 @@ function InviteLinkModal({
 }) {
   const [feedback, setFeedback] = useState('')
   const subject = 'Your Registafy invitation'
-  const shareText = `You've been invited to join Registafy${invite.role ? ` as ${invite.role.replace(/_/g, ' ')}` : ''}. Set up your account here: ${invite.url}`
+  const roleLabel = invite.role ? ` as ${invite.role.replace(/_/g, ' ')}` : ''
+  const codeLine = invite.inviteCode
+    ? `\n\nOr go to ${invite.joinUrl || `${window.location.origin}/accept-invite`} and enter your 6-digit invite code: ${invite.inviteCode}`
+    : ''
+  const shareText = `You've been invited to join Registafy${roleLabel}. Set up your account here: ${invite.url}${codeLine}`
   const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(invite.email)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(shareText)}`
   const mailtoUrl = `mailto:${encodeURIComponent(invite.email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(shareText)}`
 
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(invite.url) } catch { /* manual fallback */ }
+  const copy = async (value: string, label: string) => {
+    try { await navigator.clipboard.writeText(value) } catch { /* manual fallback */ }
     onShared('copy')
-    setFeedback('Link copied to clipboard.')
+    setFeedback(label)
   }
 
   return (
@@ -351,15 +364,26 @@ function InviteLinkModal({
         </div>
         <p className="wk-hint">
           {invite.emailSent
-            ? <>An invitation email was sent automatically to <b>{invite.email}</b>. You can also copy or share the link below.</>
-            : <>Send this one-time link to <b>{invite.email}</b>. It expires in 7 days and locks sign-up to that email.</>}
+            ? <>An invitation email was sent automatically to <b>{invite.email}</b> with their link and 6-digit code.</>
+            : <>Send this single-use link or 6-digit code to <b>{invite.email}</b>. It locks sign-up to their email and expires once used.</>}
         </p>
         {invite.emailSent && (
           <p className="wk-msg wk-msg-ok" style={{ margin: 0 }}>Email sent to {invite.email}.</p>
         )}
+        {invite.inviteCode && (
+          <div className="invite-code-box">
+            <div>
+              <span className="wk-hint" style={{ display: 'block', fontSize: 12 }}>6-digit invite code (single-use)</span>
+              <strong className="invite-code-digits mono">{invite.inviteCode}</strong>
+            </div>
+            <button type="button" className="wk-btn wk-ghost wk-small" onClick={() => void copy(invite.inviteCode!, '6-digit code copied.')}>
+              <Copy size={14} /> Copy code
+            </button>
+          </div>
+        )}
         <div className="invite-url-row">
           <input readOnly value={invite.url} onFocus={e => e.currentTarget.select()} aria-label="Invite link" />
-          <button type="button" className="wk-btn wk-small" onClick={() => void copy()}>
+          <button type="button" className="wk-btn wk-small" onClick={() => void copy(invite.url, 'Link copied to clipboard.')}>
             <Copy size={14} /> Copy
           </button>
         </div>
@@ -423,10 +447,10 @@ function People({ ctx }: { ctx: Ctx }) {
     e.preventDefault()
     setLatestInvite(null); setEmpMsg(null); setFormBusy(true)
     try {
-      const out = await api<{ id?: string; email?: string; inviteUrl?: string | null; emailSent?: boolean }>(ctx, 'createEmployee', f)
+      const out = await api<{ id?: string; email?: string; inviteUrl?: string | null; joinUrl?: string | null; inviteCode?: string | null; emailSent?: boolean }>(ctx, 'createEmployee', f)
       if (out?.inviteUrl && out?.id) {
-        setLatestInvite({ kind: 'employee', targetId: out.id, email: out.email || f.email, url: out.inviteUrl, role: 'employee', emailSent: out.emailSent === true })
-        setEmpMsg({ ok: true, text: out.emailSent ? `Employee added and invite email sent to ${out.email || f.email}.` : 'Employee added. Share the invite link to activate their account.' })
+        setLatestInvite({ kind: 'employee', targetId: out.id, email: out.email || f.email, url: out.inviteUrl, joinUrl: out.joinUrl, inviteCode: out.inviteCode, role: 'employee', emailSent: out.emailSent === true })
+        setEmpMsg({ ok: true, text: out.emailSent ? `Employee added and invite email sent to ${out.email || f.email}.` : 'Employee added. Share the invite link or 6-digit code to activate their account.' })
       } else {
         setEmpMsg({ ok: true, text: 'Employee added.' })
       }
@@ -443,10 +467,10 @@ function People({ ctx }: { ctx: Ctx }) {
     e.preventDefault()
     setLatestInvite(null); setInvMsg(null); setFormBusy(true)
     try {
-      const out = await api<{ id?: string; email?: string; role?: string; inviteUrl?: string | null; emailSent?: boolean }>(ctx, 'inviteMember', inv)
+      const out = await api<{ id?: string; email?: string; role?: string; inviteUrl?: string | null; joinUrl?: string | null; inviteCode?: string | null; emailSent?: boolean }>(ctx, 'inviteMember', inv)
       if (out?.inviteUrl && out?.id) {
-        setLatestInvite({ kind: 'member', targetId: out.id, email: out.email || inv.email, url: out.inviteUrl, role: out.role || inv.role, emailSent: out.emailSent === true })
-        setInvMsg({ ok: true, text: out.emailSent ? `Invitation email sent to ${out.email || inv.email}.` : 'Invitation created. Share the link to activate their account.' })
+        setLatestInvite({ kind: 'member', targetId: out.id, email: out.email || inv.email, url: out.inviteUrl, joinUrl: out.joinUrl, inviteCode: out.inviteCode, role: out.role || inv.role, emailSent: out.emailSent === true })
+        setInvMsg({ ok: true, text: out.emailSent ? `Invitation email sent to ${out.email || inv.email}.` : 'Invitation created. Share the link or 6-digit code to activate their account.' })
       } else {
         setInvMsg({ ok: true, text: 'Invitation saved.' })
       }
@@ -462,9 +486,9 @@ function People({ ctx }: { ctx: Ctx }) {
   const regen = async (kind: 'employee' | 'member', targetId: string, fallbackEmail: string, role?: string) => {
     setLinkBusy(targetId)
     try {
-      const out = await api<{ email?: string; inviteUrl?: string; role?: string; emailSent?: boolean }>(ctx, 'regenerateInvite', { kind, targetId })
+      const out = await api<{ email?: string; inviteUrl?: string; joinUrl?: string | null; inviteCode?: string | null; role?: string; emailSent?: boolean }>(ctx, 'regenerateInvite', { kind, targetId })
       if (out?.inviteUrl) {
-        setLatestInvite({ kind, targetId, email: out.email || fallbackEmail, url: out.inviteUrl, role: out.role || role, emailSent: out.emailSent === true })
+        setLatestInvite({ kind, targetId, email: out.email || fallbackEmail, url: out.inviteUrl, joinUrl: out.joinUrl, inviteCode: out.inviteCode, role: out.role || role, emailSent: out.emailSent === true })
         if (out.emailSent) {
           clearOrgCache(ctx.organizationId)
           if (kind === 'employee') await emp.reload()
