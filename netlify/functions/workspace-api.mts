@@ -48,6 +48,12 @@ const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> 
   createSite: (sql, o, p) => sql`select app.create_site(${o}::uuid, ${text(p.name, 2, 120)}, ${optText(p.address, 200)}, ${dec(p.latitude, -90, 90)}::numeric, ${dec(p.longitude, -180, 180)}::numeric, ${int(p.radius, 25, 5000)}, ${int(p.accuracyLimit ?? 50, 5, 500)}) as r`,
   toggleSiteStatus: (sql, o, p) => sql`select app.toggle_site_status(${o}::uuid, ${uuid(p.siteId)}::uuid, ${text(p.status, 6, 10)}) as r`,
   shifts: (sql, o) => sql`select app.list_shifts(${o}::uuid) as r`,
+  defaultSchedule: (sql, o) => sql`select app.get_default_schedule(${o}::uuid) as r`,
+  saveDefaultSchedule: (sql, o, p) => {
+    const days = Array.isArray(p.workDays) ? p.workDays.map(d => int(d, 1, 7)) : [1, 2, 3, 4, 5]
+    const siteId = p.siteId ? uuid(p.siteId) : null
+    return sql`select app.save_default_schedule(${o}::uuid, ${p.enabled !== false}, ${text(p.name ?? 'Standard hours', 2, 80)}, ${siteId}::uuid, ${time(p.start)}::time, ${time(p.end)}::time, ${days}::integer[], ${int(p.grace ?? 10, 0, 240)}) as r`
+  },
   createShift: (sql, o, p) => sql`select app.create_shift(${o}::uuid, ${text(p.name, 2, 80)}, ${time(p.start)}::time, ${time(p.end)}::time, ${int(p.grace ?? 10, 0, 240)}) as r`,
   assignShift: (sql, o, p) => sql`select app.assign_shift(${o}::uuid, ${uuid(p.employeeId)}::uuid, ${uuid(p.siteId)}::uuid, ${uuid(p.shiftId)}::uuid, ${date(p.date)}::date) as r`,
   assignments: (sql, o, p) => sql`select app.list_assignments(${o}::uuid, ${date(p.from)}::date, ${int(p.days ?? 7, 1, 31)}) as r`,

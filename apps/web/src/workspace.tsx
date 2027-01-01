@@ -679,23 +679,136 @@ function Sites({ ctx }: { ctx: Ctx }) {
 }
 
 /* ---------------- Roster ---------------- */
+const DAY_LABELS: [number, string][] = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']]
+const PRESETS: [string, string, string][] = [
+  ['8–4 pm', '08:00', '16:00'],
+  ['8–5 pm', '08:00', '17:00'],
+  ['9–5 pm', '09:00', '17:00'],
+  ['8–2 pm', '08:00', '14:00'],
+]
+
 function Roster({ ctx }: { ctx: Ctx }) {
   const canShift = MANAGE_PEOPLE.includes(ctx.role)
   const canAssign = APPROVERS.includes(ctx.role)
   const [from] = useState(todayIso())
+  const defSched = useLoad<Row | null>(ctx, 'defaultSchedule')
   const shifts = useLoad<Row[]>(ctx, 'shifts')
   const asg = useLoad<Row[]>(ctx, 'assignments', { from, days: 7 })
   const emp = useLoad<Row[]>(ctx, 'employees')
   const sites = useLoad<Row[]>(ctx, 'sites')
+  const saveDef = useAction(ctx, () => void defSched.reload())
   const mkShift = useAction(ctx, () => void shifts.reload())
   const assign = useAction(ctx, () => void asg.reload())
+  const [d, setD] = useState({ enabled: true, name: 'Standard hours', siteId: '', start: '08:00', end: '16:00', workDays: [1, 2, 3, 4, 5], grace: '15' })
   const [s, setS] = useState({ name: '', start: '08:00', end: '16:00', grace: '10' })
   const [a, setA] = useState({ employeeId: '', siteId: '', shiftId: '', date: todayIso() })
+
+  useEffect(() => {
+    if (defSched.data) {
+      setD({
+        enabled: defSched.data.enabled !== false,
+        name: defSched.data.name || 'Standard hours',
+        siteId: defSched.data.site_id || '',
+        start: defSched.data.start || '08:00',
+        end: defSched.data.end || '16:00',
+        workDays: Array.isArray(defSched.data.work_days) ? defSched.data.work_days : [1, 2, 3, 4, 5],
+        grace: String(defSched.data.grace ?? 15),
+      })
+    }
+  }, [defSched.data])
+
+  const toggleDay = (day: number) => {
+    setD(prev => ({
+      ...prev,
+      workDays: prev.workDays.includes(day)
+        ? prev.workDays.filter(x => x !== day)
+        : [...prev.workDays, day].sort((x, y) => x - y),
+    }))
+  }
 
   return (
     <>
       {canShift && (
-        <Card title="Create shift">
+        <Card
+          title="Default working hours (no manual roster needed)"
+          action={
+            <label className="wk-toggle">
+              <input type="checkbox" checked={d.enabled} onChange={e => setD({ ...d, enabled: e.target.checked })} />
+              <span>{d.enabled ? 'Active' : 'Off'}</span>
+            </label>
+          }
+        >
+          <p className="wk-hint" style={{ marginBottom: 14 }}>
+            Every active worker automatically uses these hours, closing time, and site unless given a specific shift below.
+          </p>
+          <div className="preset-row">
+            {PRESETS.map(([label, st, en]) => (
+              <button
+                key={label}
+                type="button"
+                className={`preset-chip ${d.start === st && d.end === en ? 'on' : ''}`}
+                onClick={() => setD({ ...d, start: st, end: en })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <form
+            className="wk-form"
+            style={{ marginTop: 14 }}
+            onSubmit={e => {
+              e.preventDefault()
+              void saveDef.run(
+                'saveDefaultSchedule',
+                {
+                  enabled: d.enabled,
+                  name: d.name,
+                  siteId: d.siteId || null,
+                  start: d.start,
+                  end: d.end,
+                  workDays: d.workDays,
+                  grace: Number(d.grace),
+                },
+                'Default schedule saved',
+              )
+            }}
+          >
+            <Field label="Default site">
+              <CustomSelect
+                value={d.siteId}
+                onChange={siteId => setD({ ...d, siteId })}
+                ariaLabel="Default site"
+                placeholder="Any active site"
+                options={[
+                  { value: '', label: 'Any active site' },
+                  ...(sites.data ?? []).filter(x => x.status === 'active').map(x => ({ value: x.id, label: x.name, meta: x.address || undefined })),
+                ]}
+              />
+            </Field>
+            <Field label="Start time"><input required type="time" value={d.start} onChange={e => setD({ ...d, start: e.target.value })} /></Field>
+            <Field label="Closing time"><input required type="time" value={d.end} onChange={e => setD({ ...d, end: e.target.value })} /></Field>
+            <Field label="Grace (min)"><input required type="number" min={0} max={240} value={d.grace} onChange={e => setD({ ...d, grace: e.target.value })} /></Field>
+            <div className="wk-actions day-chips-wrap">
+              <div className="day-chips" role="group" aria-label="Working days">
+                {DAY_LABELS.map(([num, label]) => (
+                  <button
+                    key={num}
+                    type="button"
+                    className={`day-chip ${d.workDays.includes(num) ? 'on' : ''}`}
+                    onClick={() => toggleDay(num)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <button className="wk-btn" disabled={saveDef.busy || d.workDays.length === 0}>Save schedule</button>
+            </div>
+          </form>
+          <Msg msg={saveDef.msg} />
+        </Card>
+      )}
+      {canShift && (
+        <Card title="Custom shift template (optional)">
           <form className="wk-form wk-inline" onSubmit={e => { e.preventDefault(); void mkShift.run('createShift', { name: s.name, start: s.start, end: s.end, grace: Number(s.grace) }, 'Shift created').then(ok => ok && setS({ ...s, name: '' })) }}>
             <Field label="Name"><input required value={s.name} onChange={e => setS({ ...s, name: e.target.value })} placeholder="Morning" /></Field>
             <Field label="Start"><input required type="time" value={s.start} onChange={e => setS({ ...s, start: e.target.value })} /></Field>

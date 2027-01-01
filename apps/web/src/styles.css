@@ -873,3 +873,23 @@ button, input, select { font-family: inherit; }
 .plan-list li { display: flex; align-items: flex-start; gap: 8px; }
 .plan-list svg { color: var(--ok-ink); flex: none; margin-top: 2px; }
 @media (max-width: 960px) { .plans-grid { grid-template-columns: 1fr; } }
+
+.wk-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--ink-secondary); cursor: pointer; }
+.wk-toggle input { width: 16px; height: 16px; accent-color: var(--brand); }
+.preset-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.preset-chip, .day-chip {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease);
+}
+.preset-chip:hover, .day-chip:hover { background: var(--surface-subtle); }
+.preset-chip.on, .day-chip.on { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); }
+.day-chips-wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.day-chips { display: flex; flex-wrap: wrap; gap: 6px; }
