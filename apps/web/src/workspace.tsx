@@ -319,7 +319,7 @@ type ActiveInvite = {
 function InviteBadge({ status, sentAt, sentVia }: { status: string; sentAt?: string | null; sentVia?: string | null }) {
   if (status === 'active') return <span className="wk-chip wk-ok">Activated</span>
   if (sentAt) {
-    const channel = sentVia === 'whatsapp' ? 'WhatsApp' : sentVia === 'email' ? 'Email opened' : 'Copied'
+    const channel = sentVia === 'whatsapp' ? 'WhatsApp' : sentVia === 'email' ? 'Email sent' : 'Copied'
     return (
       <div className="invite-status-cell">
         <span className="wk-chip wk-warn">{channel}</span>
@@ -359,16 +359,17 @@ function InviteLinkModal({
     <div className="bio-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="invite-modal-title" onClick={onClose}>
       <div className="bio-modal" onClick={e => e.stopPropagation()}>
         <div className="bio-modal-head">
-          <h3 id="invite-modal-title">Share invite link</h3>
+          <h3 id="invite-modal-title">{invite.emailSent ? 'Invitation sent' : 'Share invite link'}</h3>
           <button type="button" className="wk-icon-btn" onClick={onClose} aria-label="Close"><X size={16} /></button>
         </div>
-        <p className="wk-hint">
-          {invite.emailSent
-            ? <>An invitation email was sent to <b>{invite.email}</b> with their link and 6-digit code. Expires in 7 days or once used.</>
-            : <>Send this single-use link or 6-digit code to <b>{invite.email}</b>. Locked to their email — expires in 7 days or once used.</>}
-        </p>
-        {invite.emailSent && (
-          <p className="wk-msg wk-msg-ok" style={{ margin: 0 }}>Email sent to {invite.email}.</p>
+        {invite.emailSent ? (
+          <p className="wk-msg wk-msg-ok" style={{ margin: 0 }}>
+            Email sent to <b>{invite.email}</b> with their one-click link and 6-digit code. Expires in 7 days or once used.
+          </p>
+        ) : (
+          <p className="wk-hint">
+            Send this single-use link or 6-digit code to <b>{invite.email}</b>. Locked to their email — expires in 7 days or once used.
+          </p>
         )}
         {invite.inviteCode && (
           <div className="invite-code-box">
@@ -387,37 +388,53 @@ function InviteLinkModal({
             <Copy size={14} /> Copy
           </button>
         </div>
-        <div className="invite-share-row">
-          <a
-            className="wk-btn wk-ghost wk-small"
-            href={`https://wa.me/?text=${encodeURIComponent(shareText)}`}
-            target="_blank"
-            rel="noreferrer"
-            onClick={() => { onShared('whatsapp'); setFeedback('Opened WhatsApp. Click Send there, then close this window.') }}
-          >
-            WhatsApp
-          </a>
-          <a
-            className="wk-btn wk-ghost wk-small"
-            href={gmailUrl}
-            target="_blank"
-            rel="noreferrer"
-            onClick={() => { onShared('email'); setFeedback('Opened Gmail compose. Click Send in Gmail, then close this window.') }}
-          >
-            Open in Gmail
-          </a>
-          <a
-            className="wk-btn wk-ghost wk-small"
-            href={mailtoUrl}
-            onClick={() => { onShared('email'); setFeedback('Opened your default mail app. If nothing opened, use Gmail or Copy.') }}
-          >
-            Email app
-          </a>
-        </div>
+        {!invite.emailSent && (
+          <div className="invite-share-row">
+            <a
+              className="wk-btn wk-ghost wk-small"
+              href={`https://wa.me/?text=${encodeURIComponent(shareText)}`}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => { onShared('whatsapp'); setFeedback('Opened WhatsApp. Click Send there, then close this window.') }}
+            >
+              WhatsApp
+            </a>
+            <a
+              className="wk-btn wk-ghost wk-small"
+              href={gmailUrl}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => { onShared('email'); setFeedback('Opened Gmail compose. Click Send in Gmail, then close this window.') }}
+            >
+              Open in Gmail
+            </a>
+            <a
+              className="wk-btn wk-ghost wk-small"
+              href={mailtoUrl}
+              onClick={() => { onShared('email'); setFeedback('Opened your default mail app. If nothing opened, use Gmail or Copy.') }}
+            >
+              Email app
+            </a>
+          </div>
+        )}
+        {invite.emailSent && (
+          <div className="invite-share-row" style={{ alignItems: 'center' }}>
+            <span className="wk-hint" style={{ fontSize: 12, marginRight: 'auto' }}>Optional backup:</span>
+            <a
+              className="wk-btn wk-ghost wk-small"
+              href={`https://wa.me/?text=${encodeURIComponent(shareText)}`}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => { onShared('whatsapp'); setFeedback('Opened WhatsApp. Click Send there, then close this window.') }}
+            >
+              Also ping on WhatsApp
+            </a>
+          </div>
+        )}
         {feedback && <p className="wk-msg wk-msg-ok" style={{ margin: 0 }}>{feedback}</p>}
         {!invite.emailSent && (
           <p className="wk-hint" style={{ fontSize: 12 }}>
-            Auto-email isn&apos;t connected yet (no Brevo or Resend API key set in Netlify), so share the link via WhatsApp, Gmail, Email app, or Copy.
+            Automatic email delivery did not complete for this invite, so share it via WhatsApp, Gmail, Email app, or Copy.
           </p>
         )}
         <div className="bio-modal-actions">
@@ -533,7 +550,7 @@ function People({ ctx }: { ctx: Ctx }) {
             <Field label="Work email"><input required type="email" value={f.email} onChange={e => setF({ ...f, email: e.target.value })} /></Field>
             <Field label="Department"><input value={f.department} onChange={e => setF({ ...f, department: e.target.value })} /></Field>
             <Field label="Title"><input value={f.title} onChange={e => setF({ ...f, title: e.target.value })} /></Field>
-            <div className="wk-actions"><button className="wk-btn" disabled={formBusy}>Add & generate invite link</button></div>
+            <div className="wk-actions"><button className="wk-btn" disabled={formBusy}>{formBusy ? 'Sending…' : 'Add & send invite'}</button></div>
           </form>
           <Msg msg={empMsg} />
         </Card>
@@ -561,7 +578,7 @@ function People({ ctx }: { ctx: Ctx }) {
                         <div className="wk-btn-row">
                           {r.status === 'invited' && (
                             <button className="wk-btn wk-ghost wk-small" disabled={linkBusy === r.id} onClick={() => void regen('employee', r.id, r.work_email, 'employee')}>
-                              <Link2 size={13} /> {linkBusy === r.id ? 'Creating…' : 'Invite link'}
+                              <Link2 size={13} /> {linkBusy === r.id ? 'Sending…' : 'Resend invite'}
                             </button>
                           )}
                           {r.status === 'active' && (
@@ -603,7 +620,7 @@ function People({ ctx }: { ctx: Ctx }) {
                   ]}
                 />
               </Field>
-              <button className="wk-btn" disabled={formBusy}>Create invite link</button>
+              <button className="wk-btn" disabled={formBusy}>{formBusy ? 'Sending…' : 'Send invite'}</button>
             </form>
           )}
           <Msg msg={invMsg ?? invite.msg} />
@@ -629,7 +646,7 @@ function People({ ctx }: { ctx: Ctx }) {
                         {m.id && (
                           <div className="wk-btn-row">
                             <button className="wk-btn wk-ghost wk-small" disabled={linkBusy === m.id} onClick={() => void regen('member', m.id, m.email, m.role)}>
-                              <Link2 size={13} /> Link
+                              <Link2 size={13} /> {linkBusy === m.id ? 'Sending…' : 'Resend'}
                             </button>
                             <button className="wk-btn wk-ghost wk-small" disabled={invite.busy} onClick={() => void invite.run('revokeInvitation', { invitationId: m.id }, 'Invitation revoked')}>
                               Revoke
