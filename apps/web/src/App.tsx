@@ -761,6 +761,7 @@ function LoginPage({ portal }: { portal: Portal }) {
   const [error, setError] = useState('')
   const [serverVerified, setServerVerified] = useState(false)
   const [emailVerified, setEmailVerified] = useState(true)
+  const [needsVerify, setNeedsVerify] = useState(false)
   const [loginOtp, setLoginOtp] = useState('')
   const [pendingInvites, setPendingInvites] = useState(0)
   const [memberships, setMemberships] = useState<Membership[]>([])
@@ -849,9 +850,16 @@ function LoginPage({ portal }: { portal: Portal }) {
       }
       const result = await authClient.signInWithPassword({ email: email.trim().toLowerCase(), password })
       if (result.error) {
-        setError(result.error.message || 'Invalid email or password.')
+        const msg = result.error.message || 'Invalid email or password.'
+        if (/email verification|not verified|verify your email/i.test(msg)) {
+          setNeedsVerify(true)
+          setNotice(`Enter the 6-digit code sent to ${email.trim().toLowerCase()}, or request a new code.`)
+          return
+        }
+        setError(msg)
         return
       }
+      setNeedsVerify(false)
       const [current, userResult] = await Promise.all([authClient.getSession(), authClient.getUser()])
       const next = userResult.data?.user ? { user: userResult.data.user } as AuthSession : null
       setSession(next)
@@ -891,9 +899,14 @@ function LoginPage({ portal }: { portal: Portal }) {
       if (!res.ok) { setError(res.error); return }
       setLoginOtp('')
       setEmailVerified(true)
-      setNotice('Email verified.')
+      setNeedsVerify(false)
       const freshToken = await getAccessToken()
-      if (freshToken) await loadMemberships(freshToken)
+      if (freshToken) {
+        setNotice('Email verified.')
+        await loadMemberships(freshToken)
+      } else {
+        setNotice('Email verified. Click Sign in to continue.')
+      }
     } finally {
       setSubmitting(false)
     }
@@ -1014,6 +1027,30 @@ function LoginPage({ portal }: { portal: Portal }) {
                   </span>
                   <PasswordInput autoComplete="current-password" value={password} onChange={setPassword} placeholder="Enter password" />
                 </label>
+              )}
+              {needsVerify && (
+                <div className="otp-inline-box">
+                  <label className="field">
+                    <span className="field-row">
+                      <span>6-digit verification code</span>
+                      <button type="button" className="inline-link" disabled={submitting} onClick={() => void handleResend()}>Send new code</button>
+                    </span>
+                    <div className="invite-url-row">
+                      <input
+                        className="otp-input mono"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        value={loginOtp}
+                        onChange={e => setLoginOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="000000"
+                      />
+                      <button className="btn-primary" type="button" disabled={submitting || loginOtp.length < 6} onClick={e => void handleVerifyInline(e)}>
+                        Verify
+                      </button>
+                    </div>
+                  </label>
+                </div>
               )}
               <button className="btn-primary full" type="submit" disabled={submitting}>
                 {submitting ? <LoaderCircle size={16} className="spin" /> : null}
