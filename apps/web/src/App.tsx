@@ -781,7 +781,7 @@ function WorkspaceCreatePage() {
           <div className="auth-card-head">
             <span className="portal-row-icon"><Building2 size={18} strokeWidth={1.6} /></span>
             <h1>New workspace</h1>
-            <p className="muted">You will be assigned as owner</p>
+            <p className="muted">Starts active on the Free plan — no card required</p>
           </div>
 
           {checking ? (

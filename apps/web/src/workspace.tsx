@@ -19,6 +19,7 @@ import {
   ScrollText,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Users,
   X,
 } from 'lucide-react'
@@ -30,11 +31,11 @@ const SiteMapPicker = lazy(() => import('./components/SiteMapPicker').then(m => 
 export type Role = 'owner' | 'admin' | 'hr_manager' | 'supervisor' | 'auditor' | 'employee'
 type Row = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 type Ctx = { token: string; organizationId: string; role: Role }
-type PageId = 'overview' | 'people' | 'sites' | 'roster' | 'review' | 'attendance' | 'leave' | 'devices' | 'audit' | 'today' | 'history' | 'security'
+type PageId = 'overview' | 'people' | 'sites' | 'roster' | 'review' | 'attendance' | 'leave' | 'devices' | 'audit' | 'today' | 'history' | 'security' | 'plans'
 
 const NAV: Record<Role, PageId[]> = {
-  owner: ['overview', 'people', 'sites', 'roster', 'review', 'attendance', 'leave', 'devices', 'audit', 'security'],
-  admin: ['overview', 'people', 'sites', 'roster', 'review', 'attendance', 'leave', 'devices', 'audit', 'security'],
+  owner: ['overview', 'people', 'sites', 'roster', 'review', 'attendance', 'leave', 'devices', 'audit', 'security', 'plans'],
+  admin: ['overview', 'people', 'sites', 'roster', 'review', 'attendance', 'leave', 'devices', 'audit', 'security', 'plans'],
   hr_manager: ['overview', 'people', 'sites', 'roster', 'review', 'attendance', 'leave', 'devices', 'security'],
   supervisor: ['overview', 'review', 'roster', 'attendance', 'leave', 'security'],
   auditor: ['overview', 'attendance', 'devices', 'audit', 'security'],
@@ -54,6 +55,7 @@ const LABEL: Record<PageId, [string, typeof Users]> = {
   today: ['Today', Clock],
   history: ['History', History],
   security: ['Biometrics', Fingerprint],
+  plans: ['Plans', Sparkles],
 }
 
 const ROLE_NAME: Record<Role, string> = {
@@ -261,9 +263,17 @@ function Overview({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
           </div>
 
           <div className="wk-split">
-            <Card title="Workspace">
+            <Card
+              title="Workspace"
+              action={NAV[ctx.role].includes('plans') ? (
+                <button type="button" className="wk-btn wk-ghost wk-small" onClick={() => go('plans')}>
+                  Upgrade plan
+                </button>
+              ) : undefined}
+            >
               <div className="wk-list-rows">
                 <div className="wk-list-row"><span>Organisation</span><b>{data.organization.name}</b></div>
+                <div className="wk-list-row"><span>Plan</span><span className="wk-chip wk-ok">Free</span></div>
                 <div className="wk-list-row"><span>Role</span><b>{ROLE_NAME[ctx.role]}</b></div>
                 <div className="wk-list-row"><span>Status</span><Chip value={data.organization.status} /></div>
                 <div className="wk-list-row"><span>Timezone</span><b className="mono">{data.organization.timezone}</b></div>
@@ -295,7 +305,7 @@ function Overview({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
 }
 
 /* ---------------- People ---------------- */
-function InviteLinkBox({ invite, onClose }: { invite: { email: string; url: string; role?: string }; onClose: () => void }) {
+function InviteLinkModal({ invite, onClose }: { invite: { email: string; url: string; role?: string }; onClose: () => void }) {
   const [copied, setCopied] = useState(false)
   const shareText = `You've been invited to join Registafy${invite.role ? ` as ${invite.role.replace(/_/g, ' ')}` : ''}. Set up your account here: ${invite.url}`
   const copy = async () => {
@@ -303,20 +313,28 @@ function InviteLinkBox({ invite, onClose }: { invite: { email: string; url: stri
     catch { /* fallback: user selects input manually */ }
   }
   return (
-    <div className="invite-box" role="status">
-      <div className="invite-box-head">
-        <span><Link2 size={15} /> Invite link for <b>{invite.email}</b></span>
-        <button type="button" className="wk-icon-btn" onClick={onClose} aria-label="Dismiss"><X size={14} /></button>
-      </div>
-      <div className="invite-url-row">
-        <input readOnly value={invite.url} onFocus={e => e.currentTarget.select()} aria-label="Invite link" />
-        <button type="button" className="wk-btn wk-small" onClick={() => void copy()}>
-          <Copy size={14} /> {copied ? 'Copied' : 'Copy'}
-        </button>
-      </div>
-      <div className="invite-share-row">
-        <a className="wk-btn wk-ghost wk-small" href={`https://wa.me/?text=${encodeURIComponent(shareText)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
-        <a className="wk-btn wk-ghost wk-small" href={`mailto:${encodeURIComponent(invite.email)}?subject=${encodeURIComponent('Your Registafy invitation')}&body=${encodeURIComponent(shareText)}`}>Send by email</a>
+    <div className="bio-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="invite-modal-title" onClick={onClose}>
+      <div className="bio-modal" onClick={e => e.stopPropagation()}>
+        <div className="bio-modal-head">
+          <h3 id="invite-modal-title">Send invite link</h3>
+          <button type="button" className="wk-icon-btn" onClick={onClose} aria-label="Close"><X size={16} /></button>
+        </div>
+        <p className="wk-hint">
+          Share this one-time link with <b>{invite.email}</b>. It expires in 7 days and locks their sign-up to that exact email.
+        </p>
+        <div className="invite-url-row">
+          <input readOnly value={invite.url} onFocus={e => e.currentTarget.select()} aria-label="Invite link" />
+          <button type="button" className="wk-btn wk-small" onClick={() => void copy()}>
+            <Copy size={14} /> {copied ? 'Copied' : 'Copy'}
+          </button>
+        </div>
+        <div className="invite-share-row">
+          <a className="wk-btn wk-ghost wk-small" href={`https://wa.me/?text=${encodeURIComponent(shareText)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
+          <a className="wk-btn wk-ghost wk-small" href={`mailto:${encodeURIComponent(invite.email)}?subject=${encodeURIComponent('Your Registafy invitation')}&body=${encodeURIComponent(shareText)}`}>Send by email</a>
+        </div>
+        <p className="wk-hint" style={{ fontSize: 12 }}>
+          No automatic email was sent yet — use Copy, WhatsApp, or Email above until custom SMTP is connected.
+        </p>
       </div>
     </div>
   )
@@ -392,7 +410,7 @@ function People({ ctx }: { ctx: Ctx }) {
 
   return (
     <>
-      {latestInvite && <InviteLinkBox invite={latestInvite} onClose={() => setLatestInvite(null)} />}
+      {latestInvite && <InviteLinkModal invite={latestInvite} onClose={() => setLatestInvite(null)} />}
 
       {canManage && (
         <Card title="Add employee">
@@ -1145,6 +1163,75 @@ function HistoryPage({ ctx }: { ctx: Ctx }) {
   )
 }
 
+/* ---------------- Plans ---------------- */
+function Plans({ orgName }: { orgName: string }) {
+  const tiers = [
+    {
+      name: 'Free',
+      tag: 'Current plan',
+      desc: 'Active immediately when you create your organisation. Ideal for pilots and small teams.',
+      features: [
+        'Invite-only worker & role links',
+        'GPS geofence & map pin picker',
+        'WebAuthn Fingerprint / Face ID',
+        'Shift roster & early-leave requests',
+        'Append-only audit log & CSV export',
+      ],
+      cta: null,
+    },
+    {
+      name: 'Growth',
+      tag: 'Coming soon',
+      desc: 'For growing multi-branch organisations needing branded delivery and automation.',
+      features: [
+        'Everything in Free',
+        'Custom branded email sender',
+        'Supervisor scoping by site & team',
+        'Scheduled payroll-ready exports',
+      ],
+      cta: `mailto:support@registafy.io?subject=${encodeURIComponent(`Upgrade inquiry for ${orgName} — Growth plan`)}`,
+    },
+    {
+      name: 'Enterprise',
+      tag: 'Coming soon',
+      desc: 'For high-security operations requiring verified identity providers and SLAs.',
+      features: [
+        'Everything in Growth',
+        'Smile ID / AWS Rekognition face & liveness',
+        'Dedicated data-retention policies',
+        'Priority support & onboarding',
+      ],
+      cta: `mailto:support@registafy.io?subject=${encodeURIComponent(`Upgrade inquiry for ${orgName} — Enterprise plan`)}`,
+    },
+  ]
+
+  return (
+    <div className="plans-grid">
+      {tiers.map(tier => (
+        <section className={`wk-card plan-card ${tier.tag === 'Current plan' ? 'plan-current' : ''}`} key={tier.name}>
+          <div className="wk-card-head">
+            <h3>{tier.name}</h3>
+            <span className={`wk-chip ${tier.tag === 'Current plan' ? 'wk-ok' : 'wk-neutral'}`}>{tier.tag}</span>
+          </div>
+          <p className="wk-hint">{tier.desc}</p>
+          <ul className="plan-list">
+            {tier.features.map(f => (
+              <li key={f}><CheckCircle2 size={15} /><span>{f}</span></li>
+            ))}
+          </ul>
+          {tier.cta ? (
+            <a className="wk-btn wk-ghost" href={tier.cta} style={{ textDecoration: 'none', width: '100%' }}>
+              Request upgrade
+            </a>
+          ) : (
+            <button type="button" className="wk-btn wk-ghost" disabled style={{ width: '100%' }}>Active</button>
+          )}
+        </section>
+      ))}
+    </div>
+  )
+}
+
 /* ---------------- Shell ---------------- */
 export function WorkspaceApp({
   token,
@@ -1229,6 +1316,7 @@ export function WorkspaceApp({
         {page === 'today' && <Today ctx={ctx} go={go} />}
         {page === 'history' && <HistoryPage ctx={ctx} />}
         {page === 'security' && <BiometricsPanel token={token} organizationId={organizationId} />}
+        {page === 'plans' && <Plans orgName={orgName} />}
       </main>
     </div>
   )
