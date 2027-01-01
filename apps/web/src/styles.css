@@ -893,3 +893,5 @@ button, input, select { font-family: inherit; }
 .preset-chip.on, .day-chip.on { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); }
 .day-chips-wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .day-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.invite-status-cell { display: grid; gap: 2px; justify-items: start; }
+.invite-status-cell small { font-size: 11px; color: var(--ink-muted); }

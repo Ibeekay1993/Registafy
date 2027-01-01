@@ -305,12 +305,37 @@ function Overview({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
 }
 
 /* ---------------- People ---------------- */
-function InviteLinkModal({ invite, onClose }: { invite: { email: string; url: string; role?: string }; onClose: () => void }) {
+type ActiveInvite = { kind: 'employee' | 'member'; targetId: string; email: string; url: string; role?: string }
+
+function InviteBadge({ status, sentAt, sentVia }: { status: string; sentAt?: string | null; sentVia?: string | null }) {
+  if (status === 'active') return <span className="wk-chip wk-ok">Activated</span>
+  if (sentAt) {
+    const channel = sentVia === 'whatsapp' ? 'WhatsApp' : sentVia === 'email' ? 'Email' : 'Copied'
+    return (
+      <div className="invite-status-cell">
+        <span className="wk-chip wk-warn">Sent · {channel}</span>
+        <small className="mono">{fmt(sentAt)}</small>
+      </div>
+    )
+  }
+  return <span className="wk-chip wk-neutral">Not sent</span>
+}
+
+function InviteLinkModal({
+  invite,
+  onShared,
+  onClose,
+}: {
+  invite: ActiveInvite
+  onShared: (via: 'copy' | 'whatsapp' | 'email') => void
+  onClose: () => void
+}) {
   const [copied, setCopied] = useState(false)
   const shareText = `You've been invited to join Registafy${invite.role ? ` as ${invite.role.replace(/_/g, ' ')}` : ''}. Set up your account here: ${invite.url}`
   const copy = async () => {
     try { await navigator.clipboard.writeText(invite.url); setCopied(true); setTimeout(() => setCopied(false), 2000) }
     catch { /* fallback: user selects input manually */ }
+    onShared('copy')
   }
   return (
     <div className="bio-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="invite-modal-title" onClick={onClose}>
@@ -329,11 +354,25 @@ function InviteLinkModal({ invite, onClose }: { invite: { email: string; url: st
           </button>
         </div>
         <div className="invite-share-row">
-          <a className="wk-btn wk-ghost wk-small" href={`https://wa.me/?text=${encodeURIComponent(shareText)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
-          <a className="wk-btn wk-ghost wk-small" href={`mailto:${encodeURIComponent(invite.email)}?subject=${encodeURIComponent('Your Registafy invitation')}&body=${encodeURIComponent(shareText)}`}>Send by email</a>
+          <a
+            className="wk-btn wk-ghost wk-small"
+            href={`https://wa.me/?text=${encodeURIComponent(shareText)}`}
+            target="_blank"
+            rel="noreferrer"
+            onClick={() => onShared('whatsapp')}
+          >
+            Send on WhatsApp
+          </a>
+          <a
+            className="wk-btn wk-ghost wk-small"
+            href={`mailto:${encodeURIComponent(invite.email)}?subject=${encodeURIComponent('Your Registafy invitation')}&body=${encodeURIComponent(shareText)}`}
+            onClick={() => onShared('email')}
+          >
+            Send by email
+          </a>
         </div>
         <p className="wk-hint" style={{ fontSize: 12 }}>
-          No automatic email was sent yet — use Copy, WhatsApp, or Email above until custom SMTP is connected.
+          Clicking Copy, WhatsApp, or Email marks this invite as <b>Sent</b> in your People table. Once they finish sign-up, it turns <b>Activated</b>.
         </p>
       </div>
     </div>
@@ -347,7 +386,7 @@ function People({ ctx }: { ctx: Ctx }) {
   const canInvite = ctx.role === 'owner' || ctx.role === 'admin'
   const statusAct = useAction(ctx, () => void emp.reload())
   const invite = useAction(ctx, () => void mem.reload())
-  const [latestInvite, setLatestInvite] = useState<{ email: string; url: string; role?: string } | null>(null)
+  const [latestInvite, setLatestInvite] = useState<ActiveInvite | null>(null)
   const [linkBusy, setLinkBusy] = useState<string | null>(null)
   const [formBusy, setFormBusy] = useState(false)
   const [empMsg, setEmpMsg] = useState<{ ok: boolean; text: string } | null>(null)
@@ -359,10 +398,10 @@ function People({ ctx }: { ctx: Ctx }) {
     e.preventDefault()
     setLatestInvite(null); setEmpMsg(null); setFormBusy(true)
     try {
-      const out = await api<{ email?: string; inviteUrl?: string | null }>(ctx, 'createEmployee', f)
-      if (out?.inviteUrl) {
-        setLatestInvite({ email: out.email || f.email, url: out.inviteUrl, role: 'employee' })
-        setEmpMsg({ ok: true, text: 'Employee added. Send them the invite link below.' })
+      const out = await api<{ id?: string; email?: string; inviteUrl?: string | null }>(ctx, 'createEmployee', f)
+      if (out?.inviteUrl && out?.id) {
+        setLatestInvite({ kind: 'employee', targetId: out.id, email: out.email || f.email, url: out.inviteUrl, role: 'employee' })
+        setEmpMsg({ ok: true, text: 'Employee added. Share the invite link to activate their account.' })
       } else {
         setEmpMsg({ ok: true, text: 'Employee added.' })
       }
@@ -379,10 +418,10 @@ function People({ ctx }: { ctx: Ctx }) {
     e.preventDefault()
     setLatestInvite(null); setInvMsg(null); setFormBusy(true)
     try {
-      const out = await api<{ email?: string; role?: string; inviteUrl?: string | null }>(ctx, 'inviteMember', inv)
-      if (out?.inviteUrl) {
-        setLatestInvite({ email: out.email || inv.email, url: out.inviteUrl, role: out.role || inv.role })
-        setInvMsg({ ok: true, text: 'Invitation created. Send them the link below.' })
+      const out = await api<{ id?: string; email?: string; role?: string; inviteUrl?: string | null }>(ctx, 'inviteMember', inv)
+      if (out?.inviteUrl && out?.id) {
+        setLatestInvite({ kind: 'member', targetId: out.id, email: out.email || inv.email, url: out.inviteUrl, role: out.role || inv.role })
+        setInvMsg({ ok: true, text: 'Invitation created. Share the link to activate their account.' })
       } else {
         setInvMsg({ ok: true, text: 'Invitation saved.' })
       }
@@ -399,7 +438,7 @@ function People({ ctx }: { ctx: Ctx }) {
     setLinkBusy(targetId)
     try {
       const out = await api<{ email?: string; inviteUrl?: string; role?: string }>(ctx, 'regenerateInvite', { kind, targetId })
-      if (out?.inviteUrl) setLatestInvite({ email: out.email || fallbackEmail, url: out.inviteUrl, role: out.role || role })
+      if (out?.inviteUrl) setLatestInvite({ kind, targetId, email: out.email || fallbackEmail, url: out.inviteUrl, role: out.role || role })
     } catch (err) {
       const msg = { ok: false, text: err instanceof Error ? err.message : 'Could not generate invite link' }
       if (kind === 'employee') setEmpMsg(msg); else setInvMsg(msg)
@@ -407,10 +446,27 @@ function People({ ctx }: { ctx: Ctx }) {
       setLinkBusy(null)
     }
   }
+  const markShared = async (via: 'copy' | 'whatsapp' | 'email') => {
+    if (!latestInvite) return
+    try {
+      await api(ctx, 'markInviteSent', { kind: latestInvite.kind, targetId: latestInvite.targetId, via })
+      clearOrgCache(ctx.organizationId)
+      if (latestInvite.kind === 'employee') await emp.reload()
+      else await mem.reload()
+    } catch {
+      // Non-fatal: link was already copied/opened.
+    }
+  }
 
   return (
     <>
-      {latestInvite && <InviteLinkModal invite={latestInvite} onClose={() => setLatestInvite(null)} />}
+      {latestInvite && (
+        <InviteLinkModal
+          invite={latestInvite}
+          onShared={via => void markShared(via)}
+          onClose={() => setLatestInvite(null)}
+        />
+      )}
 
       {canManage && (
         <Card title="Add employee">
@@ -434,7 +490,7 @@ function People({ ctx }: { ctx: Ctx }) {
           <div className="wk-scroll">
             <table className="wk-table">
               <thead>
-                <tr><th>No.</th><th>Name</th><th>Email</th><th>Department</th><th>Status</th>{canManage && <th />}</tr>
+                <tr><th>No.</th><th>Name</th><th>Email</th><th>Department</th><th>Invite status</th>{canManage && <th />}</tr>
               </thead>
               <tbody>
                 {emp.data.map(r => (
@@ -443,7 +499,7 @@ function People({ ctx }: { ctx: Ctx }) {
                     <td>{r.name}</td>
                     <td>{r.work_email}</td>
                     <td>{r.department ?? ''}</td>
-                    <td><Chip value={r.status} /></td>
+                    <td><InviteBadge status={r.status} sentAt={r.invite_sent_at} sentVia={r.invite_sent_via} /></td>
                     {canManage && (
                       <td className="wk-align-right">
                         <div className="wk-btn-row">
@@ -511,7 +567,7 @@ function People({ ctx }: { ctx: Ctx }) {
                   <tr key={m.id || 'i' + m.email}>
                     <td>{m.email}</td>
                     <td>{ROLE_NAME[m.role as Role] ?? m.role}</td>
-                    <td><Chip value="invited" /></td>
+                    <td><InviteBadge status="invited" sentAt={m.invite_sent_at} sentVia={m.invite_sent_via} /></td>
                     {canInvite && (
                       <td className="wk-align-right">
                         {m.id && (

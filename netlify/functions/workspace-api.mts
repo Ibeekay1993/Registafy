@@ -40,6 +40,7 @@ const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> 
   activateOrganization: (sql, o) => sql`select app.activate_organization(${o}::uuid) as r`,
   members: (sql, o) => sql`select app.list_members(${o}::uuid) as r`,
   revokeInvitation: (sql, o, p) => sql`select app.revoke_invitation(${o}::uuid, ${uuid(p.invitationId)}::uuid) as r`,
+  markInviteSent: (sql, o, p) => sql`select app.mark_invite_sent(${o}::uuid, ${text(p.kind, 6, 10)}, ${uuid(p.targetId)}::uuid, ${text(p.via, 4, 10)}) as r`,
   employees: (sql, o) => sql`select app.list_employees(${o}::uuid) as r`,
   updateEmployeeStatus: (sql, o, p) => sql`select app.update_employee_status(${o}::uuid, ${uuid(p.employeeId)}::uuid, ${text(p.status, 3, 20)}, ${optText(p.reason, 500)}) as r`,
   devices: (sql, o) => sql`select app.list_devices(${o}::uuid) as r`,
