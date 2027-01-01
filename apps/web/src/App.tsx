@@ -10,7 +10,9 @@ import {
   LockKeyhole,
   LogOut,
   MapPin,
+  Menu,
   ShieldCheck,
+  X,
 } from 'lucide-react'
 import {
   authClient,
@@ -146,15 +148,72 @@ function Brand() {
 }
 
 function EntryHeader() {
+  const [menuOpen, setMenuOpen] = useState(false)
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [menuOpen])
+
+  const go = (path: string) => {
+    setMenuOpen(false)
+    navigate(path)
+  }
+
   return (
-    <header className="site-header">
-      <Brand />
-      <nav className="header-nav" aria-label="Primary">
-        <a href="/workspace" onClick={e => { e.preventDefault(); navigate('/workspace') }}>Organisation</a>
-        <a href="/employee" onClick={e => { e.preventDefault(); navigate('/employee') }}>Employee</a>
-        <a className="header-cta" href="/workspace/sign-up" onClick={e => { e.preventDefault(); navigate('/workspace/sign-up') }}>Create organisation</a>
-      </nav>
-    </header>
+    <>
+      <header className="site-header">
+        <Brand />
+        <nav className="header-nav" aria-label="Primary">
+          <a href="/workspace" onClick={e => { e.preventDefault(); go('/workspace') }}>Organisation</a>
+          <a href="/employee" onClick={e => { e.preventDefault(); go('/employee') }}>Employee</a>
+          <a className="header-cta" href="/workspace/sign-up" onClick={e => { e.preventDefault(); go('/workspace/sign-up') }}>Create organisation</a>
+        </nav>
+        <button
+          type="button"
+          className="mobile-menu-btn"
+          aria-label="Open menu"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen(true)}
+        >
+          <Menu size={20} strokeWidth={1.8} />
+        </button>
+      </header>
+
+      {menuOpen && (
+        <div className="drawer-backdrop" onClick={() => setMenuOpen(false)}>
+          <aside className="drawer-panel" role="dialog" aria-modal="true" aria-label="Navigation" onClick={e => e.stopPropagation()}>
+            <div className="drawer-head">
+              <Brand />
+              <button type="button" className="mobile-menu-btn" aria-label="Close menu" onClick={() => setMenuOpen(false)}>
+                <X size={20} strokeWidth={1.8} />
+              </button>
+            </div>
+            <nav className="drawer-links" aria-label="Mobile navigation">
+              <a href="/workspace" onClick={e => { e.preventDefault(); go('/workspace') }}>
+                <Building2 size={17} strokeWidth={1.7} /> Organisation sign in
+              </a>
+              <a href="/employee" onClick={e => { e.preventDefault(); go('/employee') }}>
+                <CircleUserRound size={17} strokeWidth={1.7} /> Employee sign in
+              </a>
+              <a href="/join" onClick={e => { e.preventDefault(); go('/join') }}>
+                <Fingerprint size={17} strokeWidth={1.7} /> Join with invite code
+              </a>
+              <a href="/privacy" onClick={e => { e.preventDefault(); go('/privacy') }}>
+                <ShieldCheck size={17} strokeWidth={1.7} /> Privacy & data
+              </a>
+            </nav>
+            <div className="drawer-foot">
+              <a className="btn-primary full" href="/workspace/sign-up" onClick={e => { e.preventDefault(); go('/workspace/sign-up') }}>
+                Create organisation <ArrowRight size={16} />
+              </a>
+            </div>
+          </aside>
+        </div>
+      )}
+    </>
   )
 }
 
@@ -263,9 +322,9 @@ function HomePage() {
       <EntryHeader />
       <main className="hero">
         <div className="hero-copy">
-          <h1>Attendance and team operations, verified on the server</h1>
+          <h1>Verified attendance for your team</h1>
           <p className="hero-lead">
-            Organisations create a workspace, add workers by invite link, and verify shifts with location and device biometrics.
+            Set your office boundary, invite staff, and verify every shift with GPS and device biometrics.
           </p>
           <div className="hero-actions">
             <a className="btn-primary" href="/workspace/sign-up" onClick={e => { e.preventDefault(); navigate('/workspace/sign-up') }}>
@@ -275,11 +334,14 @@ function HomePage() {
               Employee sign in
             </a>
           </div>
+          <a className="hero-code-link" href="/join" onClick={e => { e.preventDefault(); navigate('/join') }}>
+            Have a 6-digit invite code?
+          </a>
 
           <div className="hero-facts">
-            <div><MapPin size={16} strokeWidth={1.6} /><span>Site geofence checks</span></div>
-            <div><Fingerprint size={16} strokeWidth={1.6} /><span>Fingerprint and Face ID</span></div>
-            <div><ShieldCheck size={16} strokeWidth={1.6} /><span>Append-only audit log</span></div>
+            <div><MapPin size={15} strokeWidth={1.7} /><span>GPS geofence</span></div>
+            <div><Fingerprint size={15} strokeWidth={1.7} /><span>Face ID / Print</span></div>
+            <div><ShieldCheck size={15} strokeWidth={1.7} /><span>Audit trail</span></div>
           </div>
         </div>
 
@@ -287,8 +349,8 @@ function HomePage() {
           <a className="portal-row" href="/workspace" onClick={e => { e.preventDefault(); navigate('/workspace') }}>
             <span className="portal-row-icon"><Building2 size={18} strokeWidth={1.6} /></span>
             <span className="portal-row-text">
-              <b>Organisation workspace</b>
-              <small>Owners, admins, HR, supervisors, auditors</small>
+              <b>Organisation</b>
+              <small>Owners, HR, supervisors</small>
             </span>
             <ArrowRight size={16} />
           </a>
@@ -296,14 +358,14 @@ function HomePage() {
           <a className="portal-row" href="/employee" onClick={e => { e.preventDefault(); navigate('/employee') }}>
             <span className="portal-row-icon"><CircleUserRound size={18} strokeWidth={1.6} /></span>
             <span className="portal-row-text">
-              <b>Employee portal</b>
-              <small>Clock in, shifts, attendance history</small>
+              <b>Employee</b>
+              <small>Clock in, shifts, history</small>
             </span>
             <ArrowRight size={16} />
           </a>
 
           <div className="portal-card-foot">
-            <span>Employees join by organisation invite link</span>
+            <span>Invite-only staff onboarding</span>
           </div>
         </section>
       </main>
