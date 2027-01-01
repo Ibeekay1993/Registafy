@@ -17,6 +17,24 @@
   force = true
 
 [[redirects]]
+  from = "/api/workspace"
+  to = "/.netlify/functions/workspace-api"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/attendance-event"
+  to = "/.netlify/functions/attendance-event"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/biometrics"
+  to = "/.netlify/functions/biometrics"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/api/auth/session"
   to = "/.netlify/functions/auth-session"
   status = 200
@@ -32,3 +50,12 @@
   from = "/*"
   to = "/index.html"
   status = 200
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "DENY"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "geolocation=(self), camera=(self), microphone=(), publickey-credentials-get=(self), publickey-credentials-create=(self)"
+    Strict-Transport-Security = "max-age=31536000; includeSubDomains"

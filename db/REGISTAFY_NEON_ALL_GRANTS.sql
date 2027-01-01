@@ -1,0 +1,88 @@
+-- REGISTAFY combined least-privilege runtime grants (migrations 005, 010, 012, 014).
+-- Requires the non-owner LOGIN role registafy_runtime to exist first.
+-- Grants EXECUTE only on approved SECURITY DEFINER functions; zero table access.
+
+begin;
+
+-- ========================================================================
+-- db/migrations/202612210005_neon_runtime_grants.sql
+-- ========================================================================
+
+-- REGISTAFY least-privilege runtime grants.
+-- Run only AFTER creating the LOGIN role registafy_runtime in Neon Console
+-- with a unique generated password. Never commit or paste that password.
+-- Execute this migration as the Neon project owner / migration administrator.
+
+grant usage on schema app to registafy_runtime;
+
+-- The application may call only the two SECURITY DEFINER operations.
+-- It receives no direct table privileges and cannot alter membership/role rows.
+grant execute on function app.create_organization(text, text, text, text, text)
+  to registafy_runtime;
+grant execute on function app.list_my_organizations()
+  to registafy_runtime;
+
+-- Explicitly ensure the runtime role cannot perform direct table reads/writes.
+revoke all privileges on all tables in schema app from registafy_runtime;
+revoke all privileges on all sequences in schema app from registafy_runtime;
+
+-- The RLS helper functions are not exposed directly to the runtime role.
+revoke all on function app.current_auth_user_id() from registafy_runtime;
+revoke all on function app.current_organization_id() from registafy_runtime;
+revoke all on function app.has_organization_role(uuid, text[]) from registafy_runtime;
+
+-- Default privileges must be set by the role that will own future migrations.
+-- This migration does not grant those defaults automatically.
+
+-- ========================================================================
+-- db/migrations/202612210010_runtime_grants_v2.sql
+-- ========================================================================
+
+-- Extra runtime grants for the functions added in migrations 6-9.
+-- Same rule as migration 5: the runtime role receives EXECUTE on commands only, never table access.
+-- Run after migration 5 (needs the registafy_runtime login role).
+grant execute on function app.request_device_challenge(uuid, text) to registafy_runtime;
+grant execute on function app.bind_device(uuid,text,text,text,text,text,text,boolean,boolean,boolean,text) to registafy_runtime;
+grant execute on function app.release_my_device(uuid, uuid) to registafy_runtime;
+grant execute on function app.revoke_device(uuid, uuid, text) to registafy_runtime;
+grant execute on function app.request_early_leave(uuid, date, text) to registafy_runtime;
+grant execute on function app.decide_early_leave(uuid, uuid, boolean, text) to registafy_runtime;
+grant execute on function app.review_attendance_event(uuid, uuid, text, text) to registafy_runtime;
+grant execute on function app.record_attendance_event(uuid,uuid,text,uuid,numeric,numeric,numeric,timestamptz,boolean,boolean,text,boolean,integer,boolean,timestamptz,text) to registafy_runtime;
+revoke all on function app.current_employee_id(uuid) from registafy_runtime;
+revoke all on function app.verify_chain(text, uuid) from registafy_runtime;
+
+-- ========================================================================
+-- db/migrations/202612210012_runtime_grants_v3.sql
+-- ========================================================================
+
+-- Runtime EXECUTE grants for the role-page commands (migration 011). Run after migration 005.
+do $$ declare f text; begin
+  for f in select p.oid::regprocedure::text from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'app' and p.proname in ('org_overview','start_trial','list_members','invite_member','list_employees',
+             'create_employee','claim_invitations','list_sites','create_site','create_shift','list_shifts','assign_shift','list_assignments',
+             'list_attendance','my_today','my_attendance','list_early_leave','list_audit')
+  loop execute format('grant execute on function %s to registafy_runtime', f); end loop;
+end $$;
+revoke all on function app.require_role(uuid, text[]) from registafy_runtime;
+
+-- ========================================================================
+-- db/migrations/202612210014_runtime_grants_v4.sql
+-- ========================================================================
+
+-- Runtime EXECUTE grants for biometrics and management commands (migration 013).
+-- Run after migrations 005, 010, and 012. Zero direct table or sequence privileges.
+do $$ declare f text; begin
+  for f in select p.oid::regprocedure::text from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'app' and p.proname in (
+             'create_biometric_challenge','consume_biometric_challenge','register_biometric_credential',
+             'list_my_biometrics','get_biometric_credential_for_auth','record_biometric_verification',
+             'revoke_my_biometric','attach_attendance_evidence','activate_organization',
+             'revoke_invitation','update_employee_status','list_devices','toggle_site_status',
+             'pending_invitation_count','list_members','list_attendance','my_attendance',
+             'create_organization'
+           )
+  loop execute format('grant execute on function %s to registafy_runtime', f); end loop;
+end $$;
+
+commit;

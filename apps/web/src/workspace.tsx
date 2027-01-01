@@ -1,0 +1,1054 @@
+import { FormEvent, ReactNode, useCallback, useEffect, useState } from 'react'
+import {
+  CalendarDays,
+  Camera,
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  DoorOpen,
+  Fingerprint,
+  History,
+  LayoutDashboard,
+  LoaderCircle,
+  LogOut,
+  MapPin,
+  Menu,
+  ScrollText,
+  ShieldCheck,
+  Smartphone,
+  Users,
+  X,
+} from 'lucide-react'
+import { BiometricsPanel, CameraFaceCapture, enrollBiometric, isPlatformBiometricSupported, listBiometrics, verifyBiometric } from './biometrics'
+
+export type Role = 'owner' | 'admin' | 'hr_manager' | 'supervisor' | 'auditor' | 'employee'
+type Row = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
+type Ctx = { token: string; organizationId: string; role: Role }
+type PageId = 'overview' | 'people' | 'sites' | 'roster' | 'review' | 'attendance' | 'leave' | 'devices' | 'audit' | 'today' | 'history' | 'security'
+
+const NAV: Record<Role, PageId[]> = {
+  owner: ['overview', 'people', 'sites', 'roster', 'review', 'attendance', 'leave', 'devices', 'audit', 'security'],
+  admin: ['overview', 'people', 'sites', 'roster', 'review', 'attendance', 'leave', 'devices', 'audit', 'security'],
+  hr_manager: ['overview', 'people', 'sites', 'roster', 'review', 'attendance', 'leave', 'devices', 'security'],
+  supervisor: ['overview', 'review', 'roster', 'attendance', 'leave', 'security'],
+  auditor: ['overview', 'attendance', 'devices', 'audit', 'security'],
+  employee: ['today', 'history', 'leave', 'security'],
+}
+
+const LABEL: Record<PageId, [string, typeof Users]> = {
+  overview: ['Overview', LayoutDashboard],
+  people: ['People', Users],
+  sites: ['Sites', MapPin],
+  roster: ['Roster', CalendarDays],
+  review: ['Review', ClipboardCheck],
+  attendance: ['Attendance', Clock],
+  leave: ['Early leave', DoorOpen],
+  devices: ['Devices', Smartphone],
+  audit: ['Audit log', ScrollText],
+  today: ['Today', Clock],
+  history: ['History', History],
+  security: ['Biometrics', Fingerprint],
+}
+
+const ROLE_NAME: Record<Role, string> = {
+  owner: 'Owner',
+  admin: 'Admin',
+  hr_manager: 'HR manager',
+  supervisor: 'Supervisor',
+  auditor: 'Auditor',
+  employee: 'Employee',
+}
+
+const MANAGE_PEOPLE: Role[] = ['owner', 'admin', 'hr_manager']
+const APPROVERS: Role[] = ['owner', 'admin', 'hr_manager', 'supervisor']
+
+const REASONS: Record<string, string> = {
+  LOC_OUTSIDE_FENCE: 'Outside site boundary',
+  LOC_LOW_ACCURACY: 'GPS accuracy too low',
+  LOC_LOW_ACCURACY_SECOND_FACTOR: 'Weak GPS, confirmed by site code',
+  LOC_STALE: 'Location fix too old',
+  LOC_MISSING: 'Location missing',
+  EARLY_CLOCK_OUT: 'Early clock-out needs approval',
+  ALREADY_CLOCKED_IN: 'Already clocked in',
+  NOT_CLOCKED_IN: 'Not clocked in',
+  DEVICE_NOT_BOUND: 'Device not bound',
+  DEVICE_INTEGRITY_FAIL: 'Device integrity check failed',
+  FACE_FAILED: 'Face verification pending provider',
+  TIME_DRIFT: 'Device clock differs from server',
+  CHANNEL_WEAK_EVIDENCE: 'Recorded from web browser',
+  NO_SCHEDULED_SHIFT: 'No shift scheduled today',
+  DELAYED_SYNC: 'Synced late',
+  SITE_HAS_NO_GEOFENCE: 'Site boundary not set',
+}
+
+const reasonText = (codes: string[] = []) => codes.map(c => REASONS[c] ?? c)
+
+async function api<T = Row>(ctx: Ctx, action: string, params: Row = {}): Promise<T> {
+  const response = await fetch('/api/workspace', {
+    method: 'POST',
+    credentials: 'omit',
+    cache: 'no-store',
+    headers: { Authorization: `Bearer ${ctx.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ organizationId: ctx.organizationId, action, params }),
+  })
+  const body = await response.json().catch(() => ({})) as { ok?: boolean; error?: string; data?: T }
+  if (!response.ok || !body.ok) throw new Error(body.error || 'Request failed')
+  return body.data as T
+}
+
+function useLoad<T = Row>(ctx: Ctx, action: string, params: Row = {}) {
+  const [data, setData] = useState<T | null>(null)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const key = JSON.stringify(params)
+  const reload = useCallback(async () => {
+    setLoading(true); setError('')
+    try { setData(await api<T>(ctx, action, JSON.parse(key))) }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not load') }
+    finally { setLoading(false) }
+  }, [ctx.token, ctx.organizationId, ctx.role, action, key])
+  useEffect(() => { void reload() }, [reload])
+  return { data, error, loading, reload }
+}
+
+const fmt = (iso?: string) => iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''
+const todayIso = () => new Date().toISOString().slice(0, 10)
+
+function Chip({ value }: { value: string }) {
+  const tone = value === 'accepted' || value === 'approved' || value === 'active' || value === 'low' ? 'ok'
+    : value === 'rejected' || value === 'declined' || value === 'high' || value === 'revoked' || value === 'suspended' ? 'bad'
+      : value === 'review' || value === 'pending' || value === 'medium' || value === 'invited' || value === 'trial' ? 'warn' : 'neutral'
+  return <span className={`wk-chip wk-${tone}`}>{value.replace(/_/g, ' ')}</span>
+}
+
+function State({ loading, error }: { loading: boolean; error: string }) {
+  if (loading) return <div className="wk-state"><LoaderCircle size={16} className="spin" /> Loading</div>
+  if (error) return <div className="wk-state wk-error" role="alert">{error}</div>
+  return null
+}
+
+function Card({ title, children, action }: { title?: string; children: ReactNode; action?: ReactNode }) {
+  return (
+    <section className="wk-card">
+      {(title || action) && <div className="wk-card-head"><h3>{title}</h3>{action}</div>}
+      {children}
+    </section>
+  )
+}
+
+function Empty({ text }: { text: string }) { return <p className="wk-empty">{text}</p> }
+function Field({ label, children }: { label: string; children: ReactNode }) { return <label className="wk-field"><span>{label}</span>{children}</label> }
+
+function useAction(ctx: Ctx, after?: () => void) {
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const run = async (action: string, params: Row, success = 'Saved') => {
+    setBusy(true); setMsg(null)
+    try { await api(ctx, action, params); setMsg({ ok: true, text: success }); after?.(); return true }
+    catch (e) { setMsg({ ok: false, text: e instanceof Error ? e.message : 'Could not save' }); return false }
+    finally { setBusy(false) }
+  }
+  return { busy, msg, run }
+}
+
+function Msg({ msg }: { msg: { ok: boolean; text: string } | null }) {
+  return msg ? <p className={`wk-msg ${msg.ok ? 'wk-msg-ok' : 'wk-msg-bad'}`} role="status">{msg.text}</p> : null
+}
+
+/* ---------------- Overview ---------------- */
+function Overview({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
+  const { data, error, loading, reload } = useLoad(ctx, 'overview')
+  const act = useAction(ctx, reload)
+  const c = data?.counts ?? {}
+  const stats: [string, number, PageId | null][] = [
+    ['Active staff', c.employees_active, 'people'],
+    ['Events today', c.events_today, 'attendance'],
+    ['Pending review', c.open_reviews, 'review'],
+    ['Early leave', c.pending_early_leave, 'leave'],
+  ]
+  const secondary: [string, number, PageId | null][] = [
+    ['Invited staff', c.employees_invited, 'people'],
+    ['Active sites', c.sites, 'sites'],
+    ['Bound devices', c.active_devices, 'devices'],
+  ]
+
+  return (
+    <>
+      <State loading={loading} error={error} />
+      {data && (
+        <>
+          {(data.organization.status === 'pending' || data.organization.status === 'trial') && ctx.role === 'owner' && (
+            <Card
+              title={data.organization.status === 'pending' ? 'Workspace pending' : 'Trial active'}
+              action={
+                <div className="wk-btn-row">
+                  {data.organization.status === 'pending' && (
+                    <button className="wk-btn wk-ghost wk-small" disabled={act.busy} onClick={() => void act.run('startTrial', {}, 'Trial started')}>
+                      Start trial
+                    </button>
+                  )}
+                  <button className="wk-btn wk-small" disabled={act.busy} onClick={() => void act.run('activateOrganization', {}, 'Workspace activated')}>
+                    Activate
+                  </button>
+                </div>
+              }
+            >
+              <p className="wk-hint">
+                {data.organization.status === 'pending'
+                  ? 'Start a trial or activate to enable attendance recording.'
+                  : 'Activate when ready for live operations.'}
+              </p>
+              <Msg msg={act.msg} />
+            </Card>
+          )}
+
+          <div className="wk-tiles">
+            {stats.map(([label, n, page]) => (
+              <button
+                key={label}
+                className="wk-tile"
+                disabled={!page || !NAV[ctx.role].includes(page)}
+                onClick={() => page && go(page)}
+              >
+                <span>{label}</span>
+                <b>{n ?? 0}</b>
+              </button>
+            ))}
+          </div>
+
+          <div className="wk-split">
+            <Card title="Workspace">
+              <div className="wk-list-rows">
+                <div className="wk-list-row"><span>Organisation</span><b>{data.organization.name}</b></div>
+                <div className="wk-list-row"><span>Role</span><b>{ROLE_NAME[ctx.role]}</b></div>
+                <div className="wk-list-row"><span>Status</span><Chip value={data.organization.status} /></div>
+                <div className="wk-list-row"><span>Timezone</span><b className="mono">{data.organization.timezone}</b></div>
+              </div>
+            </Card>
+
+            <Card title="Operations">
+              <div className="wk-list-rows">
+                {secondary.map(([label, n, page]) => (
+                  <div className="wk-list-row" key={label}>
+                    <span>{label}</span>
+                    <button
+                      type="button"
+                      className="wk-row-link"
+                      disabled={!page || !NAV[ctx.role].includes(page)}
+                      onClick={() => page && go(page)}
+                    >
+                      {n ?? 0}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          </div>
+        </>
+      )}
+    </>
+  )
+}
+
+/* ---------------- People ---------------- */
+function People({ ctx }: { ctx: Ctx }) {
+  const emp = useLoad<Row[]>(ctx, 'employees')
+  const mem = useLoad(ctx, 'members')
+  const canManage = MANAGE_PEOPLE.includes(ctx.role)
+  const canInvite = ctx.role === 'owner' || ctx.role === 'admin'
+  const create = useAction(ctx, () => void emp.reload())
+  const statusAct = useAction(ctx, () => void emp.reload())
+  const invite = useAction(ctx, () => void mem.reload())
+  const [f, setF] = useState({ number: '', first: '', last: '', email: '', department: '', title: '' })
+  const [inv, setInv] = useState({ email: '', role: 'supervisor' })
+
+  const submitEmp = async (e: FormEvent) => {
+    e.preventDefault()
+    if (await create.run('createEmployee', f, 'Employee added')) {
+      setF({ number: '', first: '', last: '', email: '', department: '', title: '' })
+    }
+  }
+  const submitInv = async (e: FormEvent) => {
+    e.preventDefault()
+    if (await invite.run('inviteMember', inv, 'Invitation saved')) {
+      setInv({ email: '', role: 'supervisor' })
+    }
+  }
+
+  return (
+    <>
+      {canManage && (
+        <Card title="Add employee">
+          <form className="wk-form" onSubmit={e => void submitEmp(e)}>
+            <Field label="Number"><input required maxLength={40} value={f.number} onChange={e => setF({ ...f, number: e.target.value })} placeholder="EMP-001" /></Field>
+            <Field label="First name"><input required value={f.first} onChange={e => setF({ ...f, first: e.target.value })} /></Field>
+            <Field label="Last name"><input required value={f.last} onChange={e => setF({ ...f, last: e.target.value })} /></Field>
+            <Field label="Work email"><input required type="email" value={f.email} onChange={e => setF({ ...f, email: e.target.value })} /></Field>
+            <Field label="Department"><input value={f.department} onChange={e => setF({ ...f, department: e.target.value })} /></Field>
+            <Field label="Title"><input value={f.title} onChange={e => setF({ ...f, title: e.target.value })} /></Field>
+            <div className="wk-actions"><button className="wk-btn" disabled={create.busy}>Add employee</button></div>
+          </form>
+          <Msg msg={create.msg} />
+        </Card>
+      )}
+
+      <Card title="Employees">
+        <State loading={emp.loading} error={emp.error} />
+        <Msg msg={statusAct.msg} />
+        {emp.data && (emp.data.length ? (
+          <div className="wk-scroll">
+            <table className="wk-table">
+              <thead>
+                <tr><th>No.</th><th>Name</th><th>Email</th><th>Department</th><th>Status</th>{canManage && <th />}</tr>
+              </thead>
+              <tbody>
+                {emp.data.map(r => (
+                  <tr key={r.id}>
+                    <td className="mono">{r.employee_number}</td>
+                    <td>{r.name}</td>
+                    <td>{r.work_email}</td>
+                    <td>{r.department ?? ''}</td>
+                    <td><Chip value={r.status} /></td>
+                    {canManage && (
+                      <td className="wk-align-right">
+                        {r.status === 'active' && (
+                          <button className="wk-btn wk-ghost wk-small" disabled={statusAct.busy} onClick={() => void statusAct.run('updateEmployeeStatus', { employeeId: r.id, status: 'suspended' }, 'Employee suspended')}>
+                            Suspend
+                          </button>
+                        )}
+                        {r.status === 'suspended' && (
+                          <button className="wk-btn wk-ghost wk-small" disabled={statusAct.busy} onClick={() => void statusAct.run('updateEmployeeStatus', { employeeId: r.id, status: 'active' }, 'Employee restored')}>
+                            Restore
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <Empty text="No employees yet" />)}
+      </Card>
+
+      {mem.data && (
+        <Card title="Roles & invitations">
+          {canInvite && (
+            <form className="wk-form wk-inline" onSubmit={e => void submitInv(e)} style={{ marginBottom: 16 }}>
+              <Field label="Email"><input required type="email" value={inv.email} onChange={e => setInv({ ...inv, email: e.target.value })} placeholder="name@company.com" /></Field>
+              <Field label="Role">
+                <select value={inv.role} onChange={e => setInv({ ...inv, role: e.target.value })}>
+                  <option value="supervisor">Supervisor</option>
+                  <option value="hr_manager">HR manager</option>
+                  <option value="auditor">Auditor</option>
+                  {ctx.role === 'owner' && <option value="admin">Admin</option>}
+                </select>
+              </Field>
+              <button className="wk-btn" disabled={invite.busy}>Invite</button>
+            </form>
+          )}
+          <Msg msg={invite.msg} />
+          <div className="wk-scroll">
+            <table className="wk-table">
+              <thead><tr><th>Email</th><th>Role</th><th>Status</th>{canInvite && <th />}</tr></thead>
+              <tbody>
+                {mem.data.members.map((m: Row) => (
+                  <tr key={m.id || m.email + m.role}>
+                    <td>{m.email}</td>
+                    <td>{ROLE_NAME[m.role as Role] ?? m.role}</td>
+                    <td><Chip value={m.status} /></td>
+                    {canInvite && <td />}
+                  </tr>
+                ))}
+                {mem.data.invitations.map((m: Row) => (
+                  <tr key={m.id || 'i' + m.email}>
+                    <td>{m.email}</td>
+                    <td>{ROLE_NAME[m.role as Role] ?? m.role}</td>
+                    <td><Chip value="invited" /></td>
+                    {canInvite && (
+                      <td className="wk-align-right">
+                        {m.id && (
+                          <button className="wk-btn wk-ghost wk-small" disabled={invite.busy} onClick={() => void invite.run('revokeInvitation', { invitationId: m.id }, 'Invitation revoked')}>
+                            Revoke
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+    </>
+  )
+}
+
+/* ---------------- Devices ---------------- */
+function Devices({ ctx }: { ctx: Ctx }) {
+  const { data, error, loading, reload } = useLoad<Row[]>(ctx, 'devices')
+  const act = useAction(ctx, () => void reload())
+  const [reason, setReason] = useState<Record<string, string>>({})
+  const canRevoke = MANAGE_PEOPLE.includes(ctx.role)
+
+  return (
+    <Card title="Bound devices">
+      <State loading={loading} error={error} />
+      <Msg msg={act.msg} />
+      {data && (data.length ? (
+        <div className="wk-scroll">
+          <table className="wk-table">
+            <thead><tr><th>Employee</th><th>Platform</th><th>Integrity</th><th>Last seen</th><th>Status</th>{canRevoke && <th />}</tr></thead>
+            <tbody>
+              {data.map(d => (
+                <tr key={d.id}>
+                  <td>{d.employee}<small className="mono">{d.employee_number}</small></td>
+                  <td>{d.platform}</td>
+                  <td><Chip value={d.integrity} /></td>
+                  <td className="mono">{fmt(d.last_seen_at)}</td>
+                  <td><Chip value={d.status} /></td>
+                  {canRevoke && (
+                    <td className="wk-decide">
+                      {d.status === 'active' && (
+                        <>
+                          <input
+                            aria-label="Revoke reason"
+                            placeholder="Reason"
+                            value={reason[d.id] ?? ''}
+                            onChange={e => setReason({ ...reason, [d.id]: e.target.value })}
+                          />
+                          <button
+                            className="wk-btn wk-ghost wk-small"
+                            disabled={act.busy || (reason[d.id] ?? '').trim().length < 3}
+                            onClick={() => void act.run('revokeDevice', { deviceId: d.id, reason: reason[d.id] }, 'Device revoked')}
+                          >
+                            Revoke
+                          </button>
+                        </>
+                      )}
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <Empty text="No devices bound yet" />)}
+    </Card>
+  )
+}
+
+/* ---------------- Sites ---------------- */
+function Sites({ ctx }: { ctx: Ctx }) {
+  const { data, error, loading, reload } = useLoad<Row[]>(ctx, 'sites')
+  const act = useAction(ctx, () => void reload())
+  const canManage = MANAGE_PEOPLE.includes(ctx.role)
+  const [f, setF] = useState({ name: '', address: '', latitude: '', longitude: '', radius: '100', accuracyLimit: '50' })
+  const locate = () => navigator.geolocation?.getCurrentPosition(p => setF(s => ({
+    ...s,
+    latitude: p.coords.latitude.toFixed(6),
+    longitude: p.coords.longitude.toFixed(6),
+  })))
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (await act.run('createSite', {
+      name: f.name,
+      address: f.address || null,
+      latitude: Number(f.latitude),
+      longitude: Number(f.longitude),
+      radius: Number(f.radius),
+      accuracyLimit: Number(f.accuracyLimit),
+    }, 'Site added')) {
+      setF({ name: '', address: '', latitude: '', longitude: '', radius: '100', accuracyLimit: '50' })
+    }
+  }
+
+  return (
+    <>
+      {canManage && (
+        <Card title="Add site">
+          <form className="wk-form" onSubmit={e => void submit(e)}>
+            <Field label="Name"><input required value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="Head Office" /></Field>
+            <Field label="Address"><input value={f.address} onChange={e => setF({ ...f, address: e.target.value })} /></Field>
+            <Field label="Latitude"><input required inputMode="decimal" value={f.latitude} onChange={e => setF({ ...f, latitude: e.target.value })} /></Field>
+            <Field label="Longitude"><input required inputMode="decimal" value={f.longitude} onChange={e => setF({ ...f, longitude: e.target.value })} /></Field>
+            <Field label="Radius (m)"><input required type="number" min={25} max={5000} value={f.radius} onChange={e => setF({ ...f, radius: e.target.value })} /></Field>
+            <Field label="Max GPS error (m)"><input required type="number" min={5} max={500} value={f.accuracyLimit} onChange={e => setF({ ...f, accuracyLimit: e.target.value })} /></Field>
+            <div className="wk-actions">
+              <button type="button" className="wk-btn wk-ghost" onClick={locate}>Use current location</button>
+              <button className="wk-btn" disabled={act.busy}>Add site</button>
+            </div>
+          </form>
+          <Msg msg={act.msg} />
+        </Card>
+      )}
+      <Card title="Sites">
+        <State loading={loading} error={error} />
+        {data && (data.length ? (
+          <div className="wk-scroll">
+            <table className="wk-table">
+              <thead><tr><th>Name</th><th>Address</th><th>Radius</th><th>GPS limit</th><th>Status</th>{canManage && <th />}</tr></thead>
+              <tbody>
+                {data.map(s => (
+                  <tr key={s.id}>
+                    <td>{s.name}</td>
+                    <td>{s.address ?? ''}</td>
+                    <td className="mono">{s.radius_m ? `${s.radius_m} m` : s.polygon ? 'Polygon' : 'Not set'}</td>
+                    <td className="mono">±{s.accuracy_limit_m} m</td>
+                    <td><Chip value={s.status} /></td>
+                    {canManage && (
+                      <td className="wk-align-right">
+                        <button
+                          className="wk-btn wk-ghost wk-small"
+                          disabled={act.busy}
+                          onClick={() => void act.run('toggleSiteStatus', { siteId: s.id, status: s.status === 'active' ? 'inactive' : 'active' }, 'Site updated')}
+                        >
+                          {s.status === 'active' ? 'Disable' : 'Enable'}
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <Empty text="No sites yet" />)}
+      </Card>
+    </>
+  )
+}
+
+/* ---------------- Roster ---------------- */
+function Roster({ ctx }: { ctx: Ctx }) {
+  const canShift = MANAGE_PEOPLE.includes(ctx.role)
+  const canAssign = APPROVERS.includes(ctx.role)
+  const [from] = useState(todayIso())
+  const shifts = useLoad<Row[]>(ctx, 'shifts')
+  const asg = useLoad<Row[]>(ctx, 'assignments', { from, days: 7 })
+  const emp = useLoad<Row[]>(ctx, 'employees')
+  const sites = useLoad<Row[]>(ctx, 'sites')
+  const mkShift = useAction(ctx, () => void shifts.reload())
+  const assign = useAction(ctx, () => void asg.reload())
+  const [s, setS] = useState({ name: '', start: '08:00', end: '16:00', grace: '10' })
+  const [a, setA] = useState({ employeeId: '', siteId: '', shiftId: '', date: todayIso() })
+
+  return (
+    <>
+      {canShift && (
+        <Card title="Create shift">
+          <form className="wk-form wk-inline" onSubmit={e => { e.preventDefault(); void mkShift.run('createShift', { name: s.name, start: s.start, end: s.end, grace: Number(s.grace) }, 'Shift created').then(ok => ok && setS({ ...s, name: '' })) }}>
+            <Field label="Name"><input required value={s.name} onChange={e => setS({ ...s, name: e.target.value })} placeholder="Morning" /></Field>
+            <Field label="Start"><input required type="time" value={s.start} onChange={e => setS({ ...s, start: e.target.value })} /></Field>
+            <Field label="End"><input required type="time" value={s.end} onChange={e => setS({ ...s, end: e.target.value })} /></Field>
+            <Field label="Grace (min)"><input required type="number" min={0} max={240} value={s.grace} onChange={e => setS({ ...s, grace: e.target.value })} /></Field>
+            <button className="wk-btn" disabled={mkShift.busy}>Create</button>
+          </form>
+          <Msg msg={mkShift.msg} />
+        </Card>
+      )}
+      {canAssign && (
+        <Card title="Assign shift">
+          <form className="wk-form wk-inline" onSubmit={e => { e.preventDefault(); void assign.run('assignShift', a, 'Shift assigned') }}>
+            <Field label="Employee">
+              <select required value={a.employeeId} onChange={e => setA({ ...a, employeeId: e.target.value })}>
+                <option value="">Select</option>
+                {(emp.data ?? []).filter(x => x.status === 'active').map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
+              </select>
+            </Field>
+            <Field label="Site">
+              <select required value={a.siteId} onChange={e => setA({ ...a, siteId: e.target.value })}>
+                <option value="">Select</option>
+                {(sites.data ?? []).filter(x => x.status === 'active').map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
+              </select>
+            </Field>
+            <Field label="Shift">
+              <select required value={a.shiftId} onChange={e => setA({ ...a, shiftId: e.target.value })}>
+                <option value="">Select</option>
+                {(shifts.data ?? []).map(x => <option key={x.id} value={x.id}>{x.name} {x.start}–{x.end}</option>)}
+              </select>
+            </Field>
+            <Field label="Date"><input required type="date" value={a.date} onChange={e => setA({ ...a, date: e.target.value })} /></Field>
+            <button className="wk-btn" disabled={assign.busy}>Assign</button>
+          </form>
+          <Msg msg={assign.msg} />
+        </Card>
+      )}
+      <Card title="Next 7 days">
+        <State loading={asg.loading} error={asg.error} />
+        {asg.data && (asg.data.length ? (
+          <div className="wk-scroll">
+            <table className="wk-table">
+              <thead><tr><th>Date</th><th>Employee</th><th>Site</th><th>Shift</th></tr></thead>
+              <tbody>
+                {asg.data.map(r => (
+                  <tr key={r.id}>
+                    <td className="mono">{r.date}</td>
+                    <td>{r.employee}</td>
+                    <td>{r.site}</td>
+                    <td>{r.shift} <span className="mono">{r.start}–{r.end}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <Empty text="No shifts assigned" />)}
+      </Card>
+    </>
+  )
+}
+
+/* ---------------- Attendance & Review ---------------- */
+function Attendance({ ctx, onlyReview }: { ctx: Ctx; onlyReview: boolean }) {
+  const { data, error, loading, reload } = useLoad<Row[]>(ctx, 'attendance', { limit: 100, onlyReview })
+  const act = useAction(ctx, () => void reload())
+  const [reason, setReason] = useState<Record<string, string>>({})
+  const canReview = APPROVERS.includes(ctx.role)
+
+  return (
+    <Card title={onlyReview ? 'Review queue' : 'Attendance log'}>
+      <State loading={loading} error={error} />
+      <Msg msg={act.msg} />
+      {data && (data.length ? (
+        <div className="wk-scroll">
+          <table className="wk-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Employee</th>
+                <th>Event</th>
+                <th>Status</th>
+                <th>Proof</th>
+                <th>Notes</th>
+                {onlyReview && canReview && <th>Decision</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {data.map(r => (
+                <tr key={r.id}>
+                  <td className="mono">{fmt(r.at)}</td>
+                  <td>{r.employee}<small className="mono">{r.employee_number}</small></td>
+                  <td className="cap">{String(r.event_type).replace(/_/g, ' ')}</td>
+                  <td><Chip value={r.status} /></td>
+                  <td>
+                    <div className="wk-proof-tags">
+                      {r.biometric_verified && <span className="wk-chip wk-ok"><Fingerprint size={12} /> Verified</span>}
+                      {r.face_capture_sha256 && <span className="wk-chip wk-neutral"><Camera size={12} /> Photo</span>}
+                    </div>
+                  </td>
+                  <td>
+                    {reasonText(r.reason_codes).join(' · ')}
+                    {r.distance_m ? ` (${r.distance_m} m)` : ''}
+                    {r.review_reason ? ` — ${r.review_reason}` : ''}
+                  </td>
+                  {onlyReview && canReview && (
+                    <td className="wk-decide">
+                      <input
+                        aria-label="Reason"
+                        placeholder="Reason"
+                        value={reason[r.id] ?? ''}
+                        onChange={e => setReason({ ...reason, [r.id]: e.target.value })}
+                      />
+                      <div className="wk-btn-row">
+                        <button className="wk-btn wk-small" disabled={act.busy || (reason[r.id] ?? '').trim().length < 3} onClick={() => void act.run('reviewEvent', { eventId: r.id, decision: 'accepted', reason: reason[r.id] }, 'Accepted')}>Accept</button>
+                        <button className="wk-btn wk-ghost wk-small" disabled={act.busy || (reason[r.id] ?? '').trim().length < 3} onClick={() => void act.run('reviewEvent', { eventId: r.id, decision: 'rejected', reason: reason[r.id] }, 'Rejected')}>Reject</button>
+                      </div>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <Empty text={onlyReview ? 'Nothing waiting for review' : 'No attendance events yet'} />)}
+    </Card>
+  )
+}
+
+/* ---------------- Early leave ---------------- */
+function EarlyLeave({ ctx }: { ctx: Ctx }) {
+  const { data, error, loading, reload } = useLoad<Row[]>(ctx, 'earlyLeave')
+  const act = useAction(ctx, () => void reload())
+  const [reason, setReason] = useState('')
+  const [date, setDate] = useState(todayIso())
+  const [why, setWhy] = useState<Record<string, string>>({})
+  const approver = APPROVERS.includes(ctx.role)
+
+  return (
+    <>
+      {ctx.role === 'employee' && (
+        <Card title="Request early leave">
+          <form className="wk-form wk-inline" onSubmit={e => { e.preventDefault(); void act.run('requestEarlyLeave', { workDate: date, reason }, 'Request sent').then(ok => ok && setReason('')) }}>
+            <Field label="Date"><input type="date" required value={date} onChange={e => setDate(e.target.value)} /></Field>
+            <Field label="Reason"><input required minLength={3} maxLength={500} value={reason} onChange={e => setReason(e.target.value)} /></Field>
+            <button className="wk-btn" disabled={act.busy}>Send</button>
+          </form>
+          <Msg msg={act.msg} />
+        </Card>
+      )}
+      <Card title={approver ? 'Requests' : 'My requests'}>
+        <State loading={loading} error={error} />
+        {approver && <Msg msg={act.msg} />}
+        {data && (data.length ? (
+          <div className="wk-scroll">
+            <table className="wk-table">
+              <thead><tr><th>Employee</th><th>Date</th><th>Reason</th><th>Status</th>{approver && <th />}</tr></thead>
+              <tbody>
+                {data.map(r => (
+                  <tr key={r.id}>
+                    <td>{r.employee}</td>
+                    <td className="mono">{r.date}</td>
+                    <td>{r.reason}{r.decision_reason ? ` — ${r.decision_reason}` : ''}</td>
+                    <td><Chip value={r.status} /></td>
+                    {approver && (
+                      <td className="wk-decide">
+                        {r.status === 'pending' && (
+                          <>
+                            <input aria-label="Reason" placeholder="Reason" value={why[r.id] ?? ''} onChange={e => setWhy({ ...why, [r.id]: e.target.value })} />
+                            <div className="wk-btn-row">
+                              <button className="wk-btn wk-small" disabled={act.busy || (why[r.id] ?? '').trim().length < 3} onClick={() => void act.run('decideEarlyLeave', { requestId: r.id, approve: true, reason: why[r.id] }, 'Approved')}>Approve</button>
+                              <button className="wk-btn wk-ghost wk-small" disabled={act.busy || (why[r.id] ?? '').trim().length < 3} onClick={() => void act.run('decideEarlyLeave', { requestId: r.id, approve: false, reason: why[r.id] }, 'Declined')}>Decline</button>
+                            </div>
+                          </>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <Empty text="No requests" />)}
+      </Card>
+    </>
+  )
+}
+
+/* ---------------- Audit ---------------- */
+function Audit({ ctx }: { ctx: Ctx }) {
+  const { data, error, loading } = useLoad(ctx, 'audit', { limit: 100 })
+  return (
+    <>
+      <State loading={loading} error={error} />
+      {data && (
+        <div className="wk-split">
+          <Card title="Record integrity">
+            <div className="wk-list-rows">
+              <div className="wk-list-row"><span>Attendance chain</span><Chip value={data.attendance_chain_ok ? 'active' : 'rejected'} /></div>
+              <div className="wk-list-row"><span>Audit log chain</span><Chip value={data.audit_chain_ok ? 'active' : 'rejected'} /></div>
+            </div>
+          </Card>
+        </div>
+      )}
+      {data && (
+        <Card title="Events">
+          {data.events.length ? (
+            <div className="wk-scroll">
+              <table className="wk-table">
+                <thead><tr><th>Time</th><th>Action</th><th>Target</th><th>Reason</th></tr></thead>
+                <tbody>
+                  {data.events.map((e: Row, i: number) => (
+                    <tr key={i}>
+                      <td className="mono">{fmt(e.at)}</td>
+                      <td className="mono">{e.action}</td>
+                      <td>{e.target_type}</td>
+                      <td>{e.reason ?? ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <Empty text="No events yet" />}
+        </Card>
+      )}
+    </>
+  )
+}
+
+/* ---------------- Employee Today (Biometrics + Camera + GPS) ---------------- */
+function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
+  const { data, error, loading, reload } = useLoad(ctx, 'myToday')
+  const [bioCount, setBioCount] = useState(0)
+  const [bioSupported, setBioSupported] = useState(false)
+  const [bioVer, setBioVer] = useState<{ verificationId: string; deviceLabel: string } | null>(null)
+  const [faceCapture, setFaceCapture] = useState<{ sha256: string; dataUrl: string } | null>(null)
+  const [showCamera, setShowCamera] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [bioBusy, setBioBusy] = useState(false)
+  const [result, setResult] = useState<{ tone: 'ok' | 'warn' | 'bad'; lines: string[] } | null>(null)
+
+  useEffect(() => {
+    void Promise.all([isPlatformBiometricSupported(), listBiometrics(ctx.token).catch(() => [])]).then(([sup, list]) => {
+      setBioSupported(sup)
+      setBioCount(list.length)
+    })
+  }, [ctx.token])
+
+  const eventType: 'clock_in' | 'clock_out' = data?.clocked_in ? 'clock_out' : 'clock_in'
+
+  const runBiometric = async () => {
+    setBioBusy(true); setResult(null)
+    try {
+      if (bioCount === 0) {
+        await enrollBiometric(ctx.token, ctx.organizationId)
+        setBioCount(1)
+      }
+      const verified = await verifyBiometric(ctx.token, eventType, ctx.organizationId)
+      setBioVer(verified)
+    } catch (e) {
+      const text = e instanceof Error ? e.message : 'Biometric verification failed'
+      setResult({ tone: 'bad', lines: [/NotAllowedError|AbortError/i.test(text) ? 'Fingerprint or Face ID cancelled.' : text] })
+    } finally {
+      setBioBusy(false)
+    }
+  }
+
+  const clock = async () => {
+    if (!data) return
+    setBusy(true); setResult(null)
+    try {
+      if (!navigator.onLine) throw new Error('You are offline. Nothing was recorded.')
+      const pos = await new Promise<GeolocationPosition>((resolve, reject) =>
+        navigator.geolocation
+          ? navigator.geolocation.getCurrentPosition(resolve, () => reject(new Error('Allow location access to clock in.')), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
+          : reject(new Error('Location is unavailable in this browser.')),
+      )
+
+      const response = await fetch('/api/attendance-event', {
+        method: 'POST',
+        credentials: 'omit',
+        headers: { Authorization: `Bearer ${ctx.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          organizationId: ctx.organizationId,
+          deviceId: null,
+          eventType,
+          idempotencyKey: crypto.randomUUID(),
+          source: 'web',
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracyM: pos.coords.accuracy,
+          locationCapturedAt: new Date(pos.timestamp).toISOString(),
+          clientCapturedAt: new Date().toISOString(),
+          clockOffsetS: 0,
+          offline: false,
+          biometricVerificationId: bioVer?.verificationId ?? null,
+          faceCaptureSha256: faceCapture?.sha256 ?? null,
+        }),
+      })
+      const out = await response.json().catch(() => ({})) as Row
+      if (!response.ok || !out.ok) throw new Error(out.error || 'Could not record attendance')
+      const lines = reasonText(out.reason_codes)
+      if (out.status === 'accepted') setResult({ tone: 'ok', lines: [eventType === 'clock_in' ? 'Clocked in' : 'Clocked out'] })
+      else if (out.status === 'review') setResult({ tone: 'warn', lines: ['Recorded for manager review', ...lines] })
+      else setResult({ tone: 'bad', lines: ['Not recorded', ...lines] })
+      setBioVer(null)
+      setFaceCapture(null)
+      await reload()
+    } catch (e) {
+      setResult({ tone: 'bad', lines: [e instanceof Error ? e.message : 'Something went wrong'] })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <State loading={loading} error={error} />
+      {data && (
+        <div className="wk-today-grid">
+          <section className="wk-card wk-checkin-hero">
+            <div className="wk-checkin-head">
+              <div>
+                <span className="wk-sub">
+                  {data.shift ? `${data.shift.name} · ${data.shift.site}` : 'No shift assigned today'}
+                </span>
+                <h2>{data.shift ? `${data.shift.start} – ${data.shift.end}` : 'Off shift'}</h2>
+              </div>
+              <Chip value={data.clocked_in ? 'active' : 'pending'} />
+            </div>
+
+            {data.last_event && (
+              <p className="wk-hint mono">
+                Last: {String(data.last_event.type).replace(/_/g, ' ')} · {fmt(data.last_event.at)}
+              </p>
+            )}
+
+            <div className="wk-verify-steps">
+              <button
+                type="button"
+                className={`wk-step-btn ${bioVer ? 'done' : ''}`}
+                disabled={bioBusy || (!bioSupported && bioCount === 0)}
+                onClick={() => void runBiometric()}
+              >
+                {bioBusy ? <LoaderCircle size={16} className="spin" /> : bioVer ? <CheckCircle2 size={16} /> : <Fingerprint size={16} />}
+                <span>
+                  <b>{bioVer ? 'Biometric verified' : bioCount > 0 ? 'Verify fingerprint / Face ID' : 'Set up fingerprint / Face ID'}</b>
+                  <small>{bioVer ? bioVer.deviceLabel : bioSupported ? 'Device sensor' : 'Unsupported on this browser'}</small>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className={`wk-step-btn ${faceCapture ? 'done' : ''}`}
+                onClick={() => setShowCamera(true)}
+              >
+                {faceCapture ? <CheckCircle2 size={16} /> : <Camera size={16} />}
+                <span>
+                  <b>{faceCapture ? 'Face photo attached' : 'Capture face photo'}</b>
+                  <small>{faceCapture ? `Hash ${faceCapture.sha256.slice(0, 8)}` : 'Optional camera check'}</small>
+                </span>
+              </button>
+            </div>
+
+            <button className="wk-btn wk-clock-btn" disabled={busy || !data.shift} onClick={() => void clock()}>
+              {busy ? <LoaderCircle size={18} className="spin" /> : <ShieldCheck size={18} />}
+              {eventType === 'clock_in' ? 'Clock in' : 'Clock out'}
+            </button>
+
+            {result && (
+              <div className={`wk-result wk-result-${result.tone}`} role="status">
+                {result.lines.map((l, i) => <p key={i}>{l}</p>)}
+              </div>
+            )}
+          </section>
+
+          <section className="wk-card">
+            <h3>Status</h3>
+            <div className="wk-list-rows">
+              <div className="wk-list-row"><span>Employee</span><b>{data.employee.name}</b></div>
+              <div className="wk-list-row"><span>ID</span><b className="mono">{data.employee.number}</b></div>
+              <div className="wk-list-row"><span>Biometrics</span><button className="wk-row-link" onClick={() => go('security')}>{bioCount > 0 ? `${bioCount} linked` : 'Set up'}</button></div>
+            </div>
+          </section>
+        </div>
+      )}
+      {showCamera && (
+        <CameraFaceCapture
+          onCapture={res => setFaceCapture(res)}
+          onClose={() => setShowCamera(false)}
+        />
+      )}
+    </>
+  )
+}
+
+function HistoryPage({ ctx }: { ctx: Ctx }) {
+  const { data, error, loading } = useLoad<Row[]>(ctx, 'myAttendance')
+  return (
+    <Card title="Attendance history">
+      <State loading={loading} error={error} />
+      {data && (data.length ? (
+        <div className="wk-scroll">
+          <table className="wk-table">
+            <thead><tr><th>Time</th><th>Event</th><th>Status</th><th>Proof</th><th>Notes</th></tr></thead>
+            <tbody>
+              {data.map(r => (
+                <tr key={r.id}>
+                  <td className="mono">{fmt(r.at)}</td>
+                  <td className="cap">{String(r.event_type).replace(/_/g, ' ')}</td>
+                  <td><Chip value={r.status} /></td>
+                  <td>
+                    <div className="wk-proof-tags">
+                      {r.biometric_verified && <span className="wk-chip wk-ok"><Fingerprint size={12} /> Verified</span>}
+                      {r.face_capture_sha256 && <span className="wk-chip wk-neutral"><Camera size={12} /> Photo</span>}
+                    </div>
+                  </td>
+                  <td>{reasonText(r.reason_codes).join(' · ')}{r.review_reason ? ` — ${r.review_reason}` : ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <Empty text="No attendance yet" />)}
+    </Card>
+  )
+}
+
+/* ---------------- Shell ---------------- */
+export function WorkspaceApp({
+  token,
+  organizationId,
+  role,
+  orgName,
+  email,
+  onSignOut,
+  busy,
+}: {
+  token: string
+  organizationId: string
+  role: Role
+  orgName: string
+  email: string
+  onSignOut: () => void
+  busy: boolean
+}) {
+  const pages = NAV[role]
+  const [page, setPage] = useState<PageId>(pages[0])
+  const [menuOpen, setMenuOpen] = useState(false)
+  const ctx: Ctx = { token, organizationId, role }
+  const title = LABEL[page][0]
+
+  const go = (next: PageId) => {
+    setPage(next)
+    setMenuOpen(false)
+  }
+
+  return (
+    <div className="wk-app">
+      <header className="wk-mobile-bar">
+        <div className="wk-brand"><span>r.</span><b>registafy</b></div>
+        <button type="button" className="wk-icon-btn" onClick={() => setMenuOpen(v => !v)} aria-label="Menu">
+          {menuOpen ? <X size={20} /> : <Menu size={20} />}
+        </button>
+      </header>
+
+      <aside className={`wk-side ${menuOpen ? 'open' : ''}`}>
+        <div className="wk-brand"><span>r.</span><b>registafy</b></div>
+        <nav aria-label="Workspace">
+          {pages.map(id => {
+            const [label, Icon] = LABEL[id]
+            return (
+              <button
+                key={id}
+                className={id === page ? 'on' : ''}
+                aria-current={id === page ? 'page' : undefined}
+                onClick={() => go(id)}
+              >
+                <Icon size={16} strokeWidth={1.6} />
+                <span>{label}</span>
+              </button>
+            )
+          })}
+        </nav>
+        <div className="wk-me">
+          <b>{orgName}</b>
+          <span>{ROLE_NAME[role]}</span>
+          <small>{email}</small>
+          <button onClick={onSignOut} disabled={busy}>
+            <LogOut size={14} /> Sign out
+          </button>
+        </div>
+      </aside>
+
+      <main className="wk-main">
+        <header className="wk-page-head">
+          <h1>{title}</h1>
+          <span className="wk-page-meta">{orgName} · {ROLE_NAME[role]}</span>
+        </header>
+
+        {page === 'overview' && <Overview ctx={ctx} go={go} />}
+        {page === 'people' && <People ctx={ctx} />}
+        {page === 'devices' && <Devices ctx={ctx} />}
+        {page === 'sites' && <Sites ctx={ctx} />}
+        {page === 'roster' && <Roster ctx={ctx} />}
+        {page === 'review' && <Attendance ctx={ctx} onlyReview />}
+        {page === 'attendance' && <Attendance ctx={ctx} onlyReview={false} />}
+        {page === 'leave' && <EarlyLeave ctx={ctx} />}
+        {page === 'audit' && <Audit ctx={ctx} />}
+        {page === 'today' && <Today ctx={ctx} go={go} />}
+        {page === 'history' && <HistoryPage ctx={ctx} />}
+        {page === 'security' && <BiometricsPanel token={token} organizationId={organizationId} />}
+      </main>
+    </div>
+  )
+}

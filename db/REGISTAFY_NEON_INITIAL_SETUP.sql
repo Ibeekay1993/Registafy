@@ -1,18 +1,16 @@
--- REGISTAFY — combined initial Neon setup
--- Combines migrations 002, 003 and 004 in dependency order.
--- Run once in the dedicated Registafy Neon project's SQL Editor as the migration owner.
+-- REGISTAFY combined initial Neon setup (migrations 002, 003, 004).
+-- Run once in the dedicated Registafy Neon SQL Editor as the migration owner.
 -- Do NOT run the legacy Supabase migration.
--- Migration 005 remains separate because the registafy_runtime role must exist first.
---
--- IMPORTANT: This script prepares schema, tenant RLS policies, and server-only
--- provisioning functions. It does NOT create the least-privilege runtime role,
--- grant runtime permissions, or activate REGISTAFY_ACCESS_ENABLED.
---
--- Review the script and confirm the target database before execution.
+-- After creating the registafy_runtime LOGIN role, run REGISTAFY_NEON_ATTENDANCE_SETUP.sql
+-- and then REGISTAFY_NEON_ALL_GRANTS.sql.
 
 begin;
 
-\n-- ============================================================================\n-- db/migrations/202612210002_neon_core_schema.sql\n-- ============================================================================\n\n-- REGISTAFY Neon PostgreSQL core schema
+-- ========================================================================
+-- db/migrations/202612210002_neon_core_schema.sql
+-- ========================================================================
+
+-- REGISTAFY Neon PostgreSQL core schema
 -- Apply only to the dedicated Registafy Neon project after reviewing this migration.
 -- Identity is provided by Neon Managed Auth; auth subject IDs are stored as text.
 -- All application data access must pass through authenticated server-side handlers.
@@ -214,7 +212,13 @@ create trigger audit_events_immutable
 
 comment on schema app is 'REGISTAFY application data. Access only through authenticated server-side operations.';
 comment on table app.attendance_events is 'Append-only server-received attendance evidence; never treat client time or GPS alone as proof.';
-comment on table app.organization_memberships is 'Authoritative tenant membership and application role grants; role checks are server-side.';\n\n\n-- ============================================================================\n-- db/migrations/202612210003_neon_tenant_rls.sql\n-- ============================================================================\n\n-- REGISTAFY tenant isolation policies for Neon PostgreSQL.
+comment on table app.organization_memberships is 'Authoritative tenant membership and application role grants; role checks are server-side.';
+
+-- ========================================================================
+-- db/migrations/202612210003_neon_tenant_rls.sql
+-- ========================================================================
+
+-- REGISTAFY tenant isolation policies for Neon PostgreSQL.
 -- Runtime requests must verify the Neon Auth JWT first, then set these values
 -- transaction-locally from verified claims. Never accept them from request JSON.
 -- Use a dedicated non-owner runtime DB role; table owners bypass ordinary RLS.
@@ -366,7 +370,13 @@ using (organization_id = app.current_organization_id()
 
 -- Deliberately no authenticated-client write policies for memberships,
 -- attendance events, attendance reviews or audit events. Those mutations must
--- be exposed only through verified, role-checked server-side commands.\n\n\n-- ============================================================================\n-- db/migrations/202612210004_organization_provisioning.sql\n-- ============================================================================\n\n-- Server-only organisation provisioning and membership discovery.
+-- be exposed only through verified, role-checked server-side commands.
+
+-- ========================================================================
+-- db/migrations/202612210004_organization_provisioning.sql
+-- ========================================================================
+
+-- Server-only organisation provisioning and membership discovery.
 -- The caller must verify the Neon Auth JWT and set app.auth_user_id transaction-locally.
 -- The authenticated user ID is read from transaction context, never supplied as a body field.
 

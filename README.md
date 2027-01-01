@@ -1,60 +1,66 @@
-# REGISTAFY
+# Registafy
 
-**Workforce Attendance & Management**
+Multi-tenant workforce attendance and operations platform built with React, Vite, Netlify Functions, Neon PostgreSQL, and Neon Managed Auth.
 
-REGISTAFY is a multi-tenant workforce operations platform. Every authorised employer, HR officer, supervisor, auditor and employee can use the product through the responsive web app, Android app, iOS app or installable PWA. Role and tenant permissions—not platform—control access.
+## Surfaces
 
-## Product channels
+- `/` — Portal access hub
+- `/workspace` and `/workspace/sign-up` — Organisation sign-in and owner registration
+- `/workspace/create` — Organisation workspace provisioning (requires verified email)
+- `/employee` and `/employee/sign-up` — Employee sign-in and account registration
+- `/app/owner`, `/app/admin`, `/app/hr`, `/app/supervisor`, `/app/audit` — Role-scoped management workspaces
+- `/employee/home` — Employee check-in (GPS + WebAuthn fingerprint/Face ID + optional camera face capture), history, early leave, and biometrics settings
+- `apps/employee` — Standalone employee PWA shell linking to the employee portal
 
-- Public website and access hub: product information and distinct portal entry links.
-- `/workspace` and `/workspace/login`: organisation sign-in for owners, admins, HR managers, supervisors and auditors.
-- `/workspace/create`: organisation onboarding and first-owner provisioning. The endpoint is implemented but remains feature-gated until the Neon schema, provisioning functions, restricted runtime connection and grants are verified. See `docs/WORKSPACE_PROVISIONING_RUNBOOK.md`.
-- `/employee` and `/employee/login`: employee sign-in entry point.
-- `apps/web`: responsive portal hub and organisation/employee authentication entry routes.
-- `apps/employee`: employee PWA shell; its independent app delivery still needs shared auth and membership integration.
-- Android: native role-aware app for employees and organisation users; native location, secure storage and Play Integrity integrations are planned.
-- iOS: native role-aware app for employees and organisation users; native location, secure storage and App Attest evaluation are planned.
-- `supabase/migrations`: legacy Supabase-specific draft only; do not apply to Neon.
-- `docs/NEON_DATABASE_SETUP.md`: secure Netlify Function to Neon connection setup and verification status.
-- `docs/MULTI_PLATFORM_ARCHITECTURE.md`: accepted multi-platform architecture and delivery plan.
-
-## Core architecture rule
-
-All four access channels share one identity system, tenant model, permission model, attendance engine, geofence evaluator and audit trail. Clients collect input and platform evidence; the server validates permissions, time, device status, shift policy, location and idempotency before accepting attendance events.
-
-## Run locally
+## Local development
 
 Requirements: Node.js 20.19+ and pnpm 10+.
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm dev
 pnpm dev:employee
 pnpm build
 pnpm build:employee
 ```
 
-## Current implementation status
+## Database setup (Neon PostgreSQL)
 
-The web portal uses Neon Managed Auth for identity sign-in and server-side JWT verification. Organisation membership lookup and first-owner provisioning endpoints are implemented, but workspace access remains deliberately feature-gated pending Neon schema and least-privilege runtime verification. Employee activation/invitations and complete role-specific operational APIs are still outstanding. The organisation-create page is explicitly disabled until server-side provisioning is ready. The employee PWA remains a shell and is not yet integrated with shared employee membership or attendance services. No real attendance event is submitted.
+Run these files in order in the dedicated Registafy Neon SQL Editor:
 
-The PWA currently caches only the app shell. It does not queue or synchronise offline attendance. The existing Capacitor configuration is preparatory; no signed Android APK/AAB or iOS build has been produced. Native location, secure storage, Play Integrity and App Attest require implementation and physical-device testing.
+1. `db/REGISTAFY_NEON_INITIAL_SETUP.sql` (migrations 002–004) — core schema, tenant RLS, org provisioning
+2. `db/REGISTAFY_NEON_ATTENDANCE_SETUP.sql` (migrations 006–009, 011, 013) — device binding, polygon geofences, hash chain, attendance command, role workspace commands, WebAuthn biometrics, and management commands
+3. Create the non-owner login role `registafy_runtime` in Neon Console (with `BYPASSRLS = false`, not superuser)
+4. `db/REGISTAFY_NEON_ALL_GRANTS.sql` (migrations 005, 010, 012, 014) — least-privilege `EXECUTE`-only grants
+5. `db/REGISTAFY_NEON_VERIFY.sql` — read-only health & security verification query
 
-## Security and geofencing
+Do not apply `supabase/migrations/`.
 
-The legacy migration under `supabase/migrations` was written for Supabase and must not be applied to Neon. Neon-native core schema and tenant RLS migrations are prepared under `db/migrations`; do not assume they are installed until verified in the Neon SQL Editor. Follow `docs/WORKSPACE_PROVISIONING_RUNBOOK.md` before enabling workspace creation. Neon Managed Better Auth is enabled and wired into the web portal for identity sign-in; REGISTAFY membership and role authorisation are still pending. See `docs/NEON_AUTH_AND_TENANCY.md` and `docs/NEON_DATABASE_SETUP.md`. The initial Netlify database health function performs only a read-only `SELECT 1` and does not create or modify data.
+## Required Netlify environment variables
 
-Geofence decisions must be server-side and consider the configured circular or polygon boundary, location freshness, horizontal accuracy, site assignment, shift policy and risk evidence. A GPS point inside a boundary is not proof of identity or physical presence. Ambiguous evidence must follow a transparent pending/review policy.
+- `DATABASE_URL` — migration-owner connection (used only by `/api/db-health`)
+- `REGISTAFY_RUNTIME_DATABASE_URL` — pooled connection for `registafy_runtime` (used by all app APIs)
+- `NEON_AUTH_BASE_URL` — exact production Neon Auth base URL
+- `NEON_AUTH_JWKS_URL` — exact production Neon Auth JWKS URL
+- `VITE_NEON_AUTH_URL` — public Neon Auth URL for browser auth client
+- `REGISTAFY_ACCESS_ENABLED=true` — enable after verifying schema and grants
+- `REGISTAFY_ATTENDANCE_ENABLED=true` — enable after verifying attendance setup
 
-This is a starting point, not a production security certification. It requires SQL review, automated cross-tenant and role-escalation tests, security testing, operational hardening and deployment validation before real employee data is loaded.
+Optional:
+- `REGISTAFY_WEBAUTHN_RP_ID` / `REGISTAFY_WEBAUTHN_ORIGIN` — explicit WebAuthn domain overrides
+- `REGISTAFY_DEV_EVIDENCE=true` — non-production testing only (ignored in production deploys)
 
-## Delivery milestones
+## Verification
 
-1. Redesign the responsive web/PWA experience around role-aware navigation and a shared design system.
-2. Implement authentication, tenant provisioning, membership and permission enforcement.
-3. Implement server-authoritative attendance commands, geofence evaluation, idempotency and append-only audit.
-4. Build organisation and employee workflows with shared API contracts.
-5. Deliver native Android and iOS clients with platform-specific security and location integrations.
-6. Add cross-platform automated tests, release pipelines, monitoring, backups and field validation.
+```bash
+pnpm --filter @registafy/web typecheck
+pnpm --filter @registafy/employee typecheck
+pnpm --filter @registafy/web build
+pnpm --filter @registafy/employee build
+REGISTAFY_TEST_DB=1 DATABASE_URL=postgresql://user:pass@localhost/registafy_test python tests/db/run.py
+```
 
-No production capability should be inferred from the clickable prototype or current preview screens.
+## Notes on biometrics and face verification
+
+- **Fingerprint / Face ID / Windows Hello**: Implemented end-to-end via WebAuthn platform authenticators (`/api/biometrics` + `apps/web/src/biometrics.tsx`), with server-side ES256/RS256 signature verification, RP ID & origin checks, single-use challenges, and monotonic `signCount` replay protection.
+- **Face photo capture**: In-browser camera capture stores only a SHA-256 hash of the captured frame alongside the attendance event until an external vetted PAD/face-match provider (D-009) is configured.

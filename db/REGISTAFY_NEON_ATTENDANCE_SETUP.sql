@@ -1,0 +1,1340 @@
+-- REGISTAFY combined attendance, role-pages & biometrics setup (migrations 006-009, 011, 013).
+-- Run after REGISTAFY_NEON_INITIAL_SETUP.sql as the migration owner.
+-- Then run REGISTAFY_NEON_ALL_GRANTS.sql once the registafy_runtime role exists.
+
+begin;
+
+-- ========================================================================
+-- db/migrations/202612210006_devices_and_binding.sql
+-- ========================================================================
+
+-- REGISTAFY device binding (blueprint section 5): one active device per employee,
+-- one active employee per device installation, transactional replacement.
+-- Face/liveness and integrity results MUST be verified by the server handler
+-- (provider signature, freshness, Play Integrity / App Attest) before these
+-- functions are called. The database enforces the uniqueness rules.
+
+create table if not exists app.devices (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references app.organizations(id) on delete restrict,
+  employee_id uuid not null,
+  installation_id text not null check (length(installation_id) between 16 and 200),
+  key_fingerprint text not null check (length(key_fingerprint) between 16 and 200),
+  platform text not null check (platform in ('android','ios','pwa')),
+  app_version text,
+  integrity_verdict text not null check (integrity_verdict in ('pass','weak','fail','unknown')),
+  status text not null default 'active' check (status in ('pending','active','suspended','revoked','replaced')),
+  status_reason text,
+  created_at timestamptz not null default now(),
+  activated_at timestamptz,
+  status_changed_at timestamptz not null default now(),
+  last_seen_at timestamptz,
+  foreign key (employee_id, organization_id) references app.employees(id, organization_id) on delete restrict,
+  unique (id, organization_id)
+);
+-- The two non-negotiable rules, enforced by the database so races cannot break them.
+create unique index if not exists devices_one_active_per_employee
+  on app.devices(employee_id) where status = 'active';
+create unique index if not exists devices_one_active_per_installation
+  on app.devices(installation_id) where status = 'active';
+create index if not exists devices_org_status on app.devices(organization_id, status);
+
+create table if not exists app.device_challenges (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references app.organizations(id) on delete restrict,
+  employee_id uuid not null,
+  installation_id text not null,
+  nonce text not null unique,
+  expires_at timestamptz not null,
+  used_at timestamptz,
+  created_at timestamptz not null default now(),
+  foreign key (employee_id, organization_id) references app.employees(id, organization_id) on delete restrict
+);
+
+alter table app.devices enable row level security;
+alter table app.device_challenges enable row level security;
+drop policy if exists devices_read_scoped on app.devices;
+create policy devices_read_scoped on app.devices for select
+using (organization_id = app.current_organization_id()
+  and (exists (select 1 from app.employees e where e.id = devices.employee_id
+         and e.organization_id = devices.organization_id and e.auth_user_id = app.current_auth_user_id())
+       or app.has_organization_role(organization_id, array['owner','admin','hr_manager','auditor'])));
+
+-- Resolve the caller's active employee row from verified identity (never from input).
+create or replace function app.current_employee_id(p_org uuid)
+returns uuid language sql stable security definer
+set search_path = app, pg_temp set row_security = off
+as $$
+  select e.id from app.employees e
+  where e.organization_id = p_org and e.auth_user_id = app.current_auth_user_id()
+    and e.employment_status = 'active'
+$$;
+revoke all on function app.current_employee_id(uuid) from public;
+
+create or replace function app.request_device_challenge(p_org uuid, p_installation text)
+returns text language plpgsql security definer
+set search_path = app, pg_temp set row_security = off
+as $$
+declare v_emp uuid; v_nonce text;
+begin
+  v_emp := app.current_employee_id(p_org);
+  if v_emp is null then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
+  if p_installation is null or length(p_installation) < 16 then
+    raise exception 'INVALID_INSTALLATION' using errcode = '22023'; end if;
+  -- throttle: at most 5 challenges per employee per 10 minutes
+  if (select count(*) from app.device_challenges
+      where employee_id = v_emp and created_at > now() - interval '10 minutes') >= 5 then
+    raise exception 'RATE_LIMITED' using errcode = '54000'; end if;
+  v_nonce := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
+  insert into app.device_challenges(organization_id, employee_id, installation_id, nonce, expires_at)
+  values (p_org, v_emp, p_installation, v_nonce, now() + interval '5 minutes');
+  return v_nonce;
+end $$;
+
+create or replace function app.bind_device(
+  p_org uuid, p_nonce text, p_installation text, p_fingerprint text, p_platform text,
+  p_app_version text, p_integrity text, p_face_ok boolean, p_liveness_ok boolean,
+  p_replace boolean default false, p_reason text default null)
+returns uuid language plpgsql security definer
+set search_path = app, pg_temp set row_security = off
+as $$
+declare v_emp uuid; v_ch app.device_challenges; v_old app.devices; v_new uuid;
+begin
+  v_emp := app.current_employee_id(p_org);
+  if v_emp is null then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
+  perform 1 from app.employees where id = v_emp for update;   -- serialise per employee
+
+  select * into v_ch from app.device_challenges
+   where nonce = p_nonce and employee_id = v_emp and installation_id = p_installation
+   for update;
+  if not found or v_ch.used_at is not null or v_ch.expires_at < now() then
+    raise exception 'CHALLENGE_INVALID' using errcode = '28000'; end if;
+  update app.device_challenges set used_at = now() where id = v_ch.id;
+
+  if coalesce(p_face_ok,false) is not true or coalesce(p_liveness_ok,false) is not true then
+    raise exception 'FACE_PROOF_REQUIRED' using errcode = '28000'; end if;
+  if p_integrity is distinct from 'pass' then
+    raise exception 'INTEGRITY_REQUIRED' using errcode = '28000'; end if;
+  if exists (select 1 from app.devices where installation_id = p_installation
+             and status = 'active' and employee_id <> v_emp) then
+    raise exception 'DEVICE_IN_USE' using errcode = '23505'; end if;
+
+  select * into v_old from app.devices where employee_id = v_emp and status = 'active' for update;
+  if found then
+    if v_old.installation_id = p_installation then return v_old.id; end if;
+    if not p_replace then raise exception 'DEVICE_ALREADY_BOUND' using errcode = '23505'; end if;
+    if p_reason is null or length(trim(p_reason)) < 3 then
+      raise exception 'REASON_REQUIRED' using errcode = '22023'; end if;
+    update app.devices set status = 'replaced', status_reason = trim(p_reason),
+           status_changed_at = now() where id = v_old.id;
+  end if;
+
+  insert into app.devices(organization_id, employee_id, installation_id, key_fingerprint,
+                          platform, app_version, integrity_verdict, status, activated_at, last_seen_at)
+  values (p_org, v_emp, p_installation, p_fingerprint, p_platform, p_app_version,
+          p_integrity, 'active', now(), now())
+  returning id into v_new;
+
+  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, reason, metadata)
+  values (p_org, app.current_auth_user_id(),
+          case when v_old.id is null then 'device.bound' else 'device.replaced' end,
+          'device', v_new, p_reason,
+          jsonb_build_object('platform', p_platform, 'replaced_device', v_old.id));
+  return v_new;
+end $$;
+
+-- Employee signs out: server releases the binding (clearing local tokens is not enough).
+create or replace function app.release_my_device(p_org uuid, p_device uuid)
+returns void language plpgsql security definer
+set search_path = app, pg_temp set row_security = off
+as $$
+declare v_emp uuid;
+begin
+  v_emp := app.current_employee_id(p_org);
+  update app.devices set status = 'revoked', status_reason = 'signed out',
+         status_changed_at = now()
+   where id = p_device and employee_id = v_emp and organization_id = p_org and status = 'active';
+  if not found then raise exception 'DEVICE_NOT_FOUND' using errcode = '42501'; end if;
+  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id)
+  values (p_org, app.current_auth_user_id(), 'device.released', 'device', p_device);
+end $$;
+
+-- Admin revoke (lost phone, ended employment). Reason is mandatory and audited.
+create or replace function app.revoke_device(p_org uuid, p_device uuid, p_reason text)
+returns void language plpgsql security definer
+set search_path = app, pg_temp set row_security = off
+as $$
+begin
+  if not app.has_organization_role(p_org, array['owner','admin','hr_manager']) then
+    raise exception 'FORBIDDEN' using errcode = '42501'; end if;
+  if p_reason is null or length(trim(p_reason)) < 3 then
+    raise exception 'REASON_REQUIRED' using errcode = '22023'; end if;
+  update app.devices set status = 'revoked', status_reason = trim(p_reason), status_changed_at = now()
+   where id = p_device and organization_id = p_org and status in ('active','suspended','pending');
+  if not found then raise exception 'DEVICE_NOT_FOUND' using errcode = '42501'; end if;
+  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, reason)
+  values (p_org, app.current_auth_user_id(), 'device.revoked', 'device', p_device, trim(p_reason));
+end $$;
+
+revoke all on function app.request_device_challenge(uuid, text) from public;
+revoke all on function app.bind_device(uuid,text,text,text,text,text,text,boolean,boolean,boolean,text) from public;
+revoke all on function app.release_my_device(uuid, uuid) from public;
+revoke all on function app.revoke_device(uuid, uuid, text) from public;
+
+-- ========================================================================
+-- db/migrations/202612210007_site_policy_risk_and_early_leave.sql
+-- ========================================================================
+
+-- Site policy (polygon + accuracy rules), risk fields on events, review workflow,
+-- and early-leave requests. Keeps your existing append-only model: events are never
+-- updated; reviewers add linked attendance_reviews rows.
+
+alter table app.sites
+  add column if not exists geofence_polygon jsonb,
+  add column if not exists accuracy_limit_m integer not null default 50
+    check (accuracy_limit_m between 5 and 500),
+  add column if not exists location_max_age_s integer not null default 60
+    check (location_max_age_s between 10 and 600);
+alter table app.sites drop constraint if exists sites_polygon_shape;
+alter table app.sites add constraint sites_polygon_shape check (
+  geofence_polygon is null or (jsonb_typeof(geofence_polygon) = 'array'
+    and jsonb_array_length(geofence_polygon) between 3 and 200));
+
+alter table app.attendance_events
+  add column if not exists risk_tier text check (risk_tier in ('low','medium','high')),
+  add column if not exists reason_codes text[] not null default '{}',
+  add column if not exists distance_m numeric(10,1),
+  add column if not exists device_id uuid,
+  add column if not exists face_ok boolean,
+  add column if not exists liveness_ok boolean,
+  add column if not exists second_factor text check (second_factor in ('qr','nfc')),
+  add column if not exists clock_offset_s integer;
+
+create table if not exists app.early_leave_requests (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references app.organizations(id) on delete restrict,
+  employee_id uuid not null,
+  work_date date not null,
+  reason text not null check (length(trim(reason)) between 3 and 500),
+  status text not null default 'pending' check (status in ('pending','approved','declined')),
+  decided_by_user_id text,
+  decision_reason text,
+  created_at timestamptz not null default now(),
+  decided_at timestamptz,
+  foreign key (employee_id, organization_id) references app.employees(id, organization_id) on delete restrict
+);
+create index if not exists early_leave_lookup on app.early_leave_requests(employee_id, work_date, status);
+alter table app.early_leave_requests enable row level security;
+drop policy if exists early_leave_read on app.early_leave_requests;
+create policy early_leave_read on app.early_leave_requests for select
+using (organization_id = app.current_organization_id()
+  and (exists (select 1 from app.employees e where e.id = early_leave_requests.employee_id
+        and e.organization_id = early_leave_requests.organization_id
+        and e.auth_user_id = app.current_auth_user_id())
+       or app.has_organization_role(organization_id, array['owner','admin','hr_manager','supervisor','auditor'])));
+
+create or replace function app.request_early_leave(p_org uuid, p_work_date date, p_reason text)
+returns uuid language plpgsql security definer
+set search_path = app, pg_temp set row_security = off
+as $$
+declare v_emp uuid; v_id uuid;
+begin
+  v_emp := app.current_employee_id(p_org);
+  if v_emp is null then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
+  insert into app.early_leave_requests(organization_id, employee_id, work_date, reason)
+  values (p_org, v_emp, p_work_date, p_reason) returning id into v_id;
+  return v_id;
+end $$;
+
+create or replace function app.decide_early_leave(p_org uuid, p_request uuid, p_approve boolean, p_reason text)
+returns void language plpgsql security definer
+set search_path = app, pg_temp set row_security = off
+as $$
+declare v_req app.early_leave_requests; v_actor text := app.current_auth_user_id();
+begin
+  if not app.has_organization_role(p_org, array['owner','admin','hr_manager','supervisor']) then
+    raise exception 'FORBIDDEN' using errcode = '42501'; end if;
+  select * into v_req from app.early_leave_requests
+   where id = p_request and organization_id = p_org and status = 'pending' for update;
+  if not found then raise exception 'REQUEST_NOT_FOUND' using errcode = '42501'; end if;
+  if exists (select 1 from app.employees where id = v_req.employee_id and auth_user_id = v_actor) then
+    raise exception 'SELF_APPROVAL_FORBIDDEN' using errcode = '42501'; end if;
+  if p_reason is null or length(trim(p_reason)) < 3 then
+    raise exception 'REASON_REQUIRED' using errcode = '22023'; end if;
+  update app.early_leave_requests
+     set status = case when p_approve then 'approved' else 'declined' end,
+         decided_by_user_id = v_actor, decision_reason = trim(p_reason), decided_at = now()
+   where id = p_request;
+  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, reason)
+  values (p_org, v_actor, 'early_leave.' || case when p_approve then 'approved' else 'declined' end,
+          'early_leave_request', p_request, trim(p_reason));
+end $$;
+
+-- Reviewer decision on a flagged event. Reviewer cannot review their own event.
+create or replace function app.review_attendance_event(p_org uuid, p_event uuid, p_decision text, p_reason text)
+returns uuid language plpgsql security definer
+set search_path = app, pg_temp set row_security = off
+as $$
+declare v_ev app.attendance_events; v_actor text := app.current_auth_user_id(); v_id uuid;
+begin
+  if not app.has_organization_role(p_org, array['owner','admin','hr_manager','supervisor']) then
+    raise exception 'FORBIDDEN' using errcode = '42501'; end if;
+  select * into v_ev from app.attendance_events where id = p_event and organization_id = p_org;
+  if not found then raise exception 'EVENT_NOT_FOUND' using errcode = '42501'; end if;
+  if v_ev.event_status <> 'review' then raise exception 'NOT_IN_REVIEW' using errcode = '55000'; end if;
+  if exists (select 1 from app.employees where id = v_ev.employee_id and auth_user_id = v_actor) then
+    raise exception 'SELF_REVIEW_FORBIDDEN' using errcode = '42501'; end if;
+  insert into app.attendance_reviews(organization_id, attendance_event_id, reviewer_user_id, decision, reason)
+  values (p_org, p_event, v_actor, p_decision, p_reason) returning id into v_id;
+  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, reason)
+  values (p_org, v_actor, 'attendance.reviewed', 'attendance_event', p_event, p_reason);
+  return v_id;
+end $$;
+
+-- Effective status = latest review decision, else the original server decision.
+create or replace view app.attendance_events_effective with (security_invoker = true) as
+select e.*, r.decision as review_decision, r.reason as review_reason, r.created_at as reviewed_at,
+       case when r.decision = 'accepted' then 'accepted'
+            when r.decision = 'rejected' then 'rejected'
+            when r.decision = 'correction_requested' then 'review'
+            else e.event_status end as effective_status
+from app.attendance_events e
+left join lateral (select decision, reason, created_at from app.attendance_reviews x
+                   where x.attendance_event_id = e.id and x.organization_id = e.organization_id
+                   order by created_at desc limit 1) r on true;
+
+revoke all on function app.request_early_leave(uuid, date, text) from public;
+revoke all on function app.decide_early_leave(uuid, uuid, boolean, text) from public;
+revoke all on function app.review_attendance_event(uuid, uuid, text, text) from public;
+
+-- ========================================================================
+-- db/migrations/202612210008_tamper_evident_chain.sql
+-- ========================================================================
+
+-- Tamper-evident hash chain (blueprint 6.5) on attendance events and audit events.
+-- Each row stores the hash of the previous row in the same organisation plus its own
+-- content. Changing or deleting any old row breaks verification.
+
+alter table app.attendance_events
+  add column if not exists seq bigint generated always as identity,
+  add column if not exists prev_hash text, add column if not exists hash text;
+alter table app.audit_events
+  add column if not exists seq bigint generated always as identity,
+  add column if not exists prev_hash text, add column if not exists hash text;
+
+create or replace function app.chain_hash() returns trigger
+language plpgsql set timezone = 'UTC' set search_path = app, pg_temp
+as $$
+declare v_prev text; v_key uuid := coalesce(NEW.organization_id, '00000000-0000-0000-0000-000000000000'::uuid);
+begin
+  perform pg_advisory_xact_lock(hashtextextended(TG_TABLE_NAME || v_key::text, 0));
+  execute format('select hash from app.%I where coalesce(organization_id, %L::uuid) = $1 and hash is not null order by seq desc limit 1',
+                 TG_TABLE_NAME, '00000000-0000-0000-0000-000000000000') into v_prev using v_key;
+  NEW.prev_hash := coalesce(v_prev, 'GENESIS');
+  NEW.hash := encode(sha256(convert_to(NEW.prev_hash || (to_jsonb(NEW) - 'hash' - 'prev_hash')::text, 'UTF8')), 'hex');
+  return NEW;
+end $$;
+
+drop trigger if exists attendance_events_chain on app.attendance_events;
+create trigger attendance_events_chain before insert on app.attendance_events
+  for each row execute function app.chain_hash();
+drop trigger if exists audit_events_chain on app.audit_events;
+create trigger audit_events_chain before insert on app.audit_events
+  for each row execute function app.chain_hash();
+
+create or replace function app.verify_chain(p_table text, p_org uuid)
+returns boolean language plpgsql stable set timezone = 'UTC' set search_path = app, pg_temp
+as $$
+declare r record; v_prev text := null; v_expected text; v_key uuid := coalesce(p_org, '00000000-0000-0000-0000-000000000000'::uuid);
+begin
+  if p_table not in ('attendance_events','audit_events') then raise exception 'unsupported table'; end if;
+  for r in execute format('select to_jsonb(t) as j from app.%I t where coalesce(t.organization_id, %L::uuid) = $1 and t.hash is not null order by t.seq',
+                          p_table, '00000000-0000-0000-0000-000000000000') using v_key loop
+    v_expected := encode(sha256(convert_to(
+      coalesce(v_prev, 'GENESIS') || ((r.j - 'hash' - 'prev_hash')::text), 'UTF8')), 'hex');
+    if (r.j->>'prev_hash') is distinct from coalesce(v_prev, 'GENESIS') or (r.j->>'hash') <> v_expected then
+      return false; end if;
+    v_prev := r.j->>'hash';
+  end loop;
+  return true;
+end $$;
+revoke all on function app.verify_chain(text, uuid) from public;
+
+-- ========================================================================
+-- db/migrations/202612210009_attendance_command.sql
+-- ========================================================================
+
+-- Server-authoritative attendance command (decisions D-011, D-012, D-013, D-016).
+-- The client sends evidence; this function decides. It never trusts client time or GPS alone.
+-- face_ok / liveness_ok / integrity_ok / second_factor MUST be set only by the server
+-- handler after verifying the provider result, Play Integrity / App Attest token and
+-- the rotating QR/NFC token. Rejected attempts are recorded too (append-only evidence).
+
+create or replace function app.haversine_m(lat1 double precision, lng1 double precision,
+                                           lat2 double precision, lng2 double precision)
+returns double precision language sql immutable parallel safe as $$
+  select 2 * 6371000 * asin(sqrt(
+    power(sin(radians(lat2 - lat1) / 2), 2) +
+    cos(radians(lat1)) * cos(radians(lat2)) * power(sin(radians(lng2 - lng1) / 2), 2)))
+$$;
+
+-- Returns (inside, boundary_distance_m). boundary_distance_m is 0 when inside, else metres to the edge.
+create or replace function app.site_presence(p_site app.sites, p_lat double precision, p_lng double precision,
+                                             out inside boolean, out boundary_m double precision)
+language plpgsql immutable as $$
+declare n int; i int; j int; xi double precision; yi double precision; xj double precision; yj double precision;
+        px double precision; py double precision; sx double precision; sy double precision; qx double precision; qy double precision;
+        dx double precision; dy double precision; t double precision; d double precision; best double precision := 1e12;
+        k double precision := 111320; kx double precision;
+begin
+  if p_site.geofence_polygon is not null then
+    n := jsonb_array_length(p_site.geofence_polygon);
+    kx := k * cos(radians(p_lat));
+    px := 0; py := 0;                       -- local metre frame centred on the point
+    inside := false; j := n - 1;
+    for i in 0 .. n - 1 loop
+      yi := ((p_site.geofence_polygon->i->>0)::double precision - p_lat) * k;
+      xi := ((p_site.geofence_polygon->i->>1)::double precision - p_lng) * kx;
+      yj := ((p_site.geofence_polygon->j->>0)::double precision - p_lat) * k;
+      xj := ((p_site.geofence_polygon->j->>1)::double precision - p_lng) * kx;
+      if ((yi > py) <> (yj > py)) and (px < (xj - xi) * (py - yi) / (yj - yi) + xi) then inside := not inside; end if;
+      sx := xj; sy := yj; qx := xi; qy := yi; dx := qx - sx; dy := qy - sy;
+      t := case when dx = 0 and dy = 0 then 0 else greatest(0, least(1, ((px - sx) * dx + (py - sy) * dy) / (dx*dx + dy*dy))) end;
+      d := sqrt(power(sx + t*dx - px, 2) + power(sy + t*dy - py, 2));
+      if d < best then best := d; end if;
+      j := i;
+    end loop;
+    boundary_m := case when inside then 0 else best end;
+  elsif p_site.latitude is not null and p_site.geofence_radius_m is not null then
+    d := app.haversine_m(p_site.latitude::double precision, p_site.longitude::double precision, p_lat, p_lng);
+    inside := d <= p_site.geofence_radius_m;
+    boundary_m := case when inside then 0 else d - p_site.geofence_radius_m end;
+  else
+    inside := null; boundary_m := null;
+  end if;
+end $$;
+
+create or replace function app.record_attendance_event(
+  p_org uuid, p_device uuid, p_event_type text, p_idempotency_key uuid,
+  p_lat numeric, p_lng numeric, p_accuracy_m numeric, p_location_captured_at timestamptz,
+  p_face_ok boolean, p_liveness_ok boolean,
+  p_second_factor text default null, p_integrity_ok boolean default true,
+  p_clock_offset_s integer default 0, p_offline boolean default false,
+  p_client_captured_at timestamptz default null, p_source text default 'android')
+returns jsonb language plpgsql security definer
+set search_path = app, pg_temp set row_security = off
+as $$
+declare
+  v_emp app.employees; v_org app.organizations; v_dev app.devices; v_asg record; v_site app.sites;
+  v_prev app.attendance_events; v_existing app.attendance_events; v_now timestamptz := now();
+  v_inside boolean; v_edge double precision; v_today date; v_start timestamptz; v_end timestamptz;
+  rej text[] := '{}'; hi text[] := '{}'; med text[] := '{}'; info text[] := '{}';
+  v_status text; v_tier text; v_codes text[]; v_id uuid; v_dist numeric;
+begin
+  if p_event_type not in ('clock_in','clock_out','break_start','break_end') then
+    raise exception 'INVALID_EVENT_TYPE' using errcode = '22023'; end if;
+  if p_source not in ('web','pwa','android','ios','kiosk') then
+    raise exception 'INVALID_SOURCE' using errcode = '22023'; end if;
+  if p_second_factor is not null and p_second_factor not in ('qr','nfc') then
+    raise exception 'INVALID_SECOND_FACTOR' using errcode = '22023'; end if;
+
+  select * into v_emp from app.employees
+   where organization_id = p_org and auth_user_id = app.current_auth_user_id() and employment_status = 'active';
+  if not found then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
+  select * into v_org from app.organizations where id = p_org;
+  if v_org.status not in ('trial','active') then raise exception 'ORGANISATION_NOT_ACTIVE' using errcode = '42501'; end if;
+
+  perform pg_advisory_xact_lock(hashtextextended(v_emp.id::text, 7));       -- serialise per employee
+  select * into v_existing from app.attendance_events where organization_id = p_org and idempotency_key = p_idempotency_key;
+  if found then
+    if v_existing.employee_id <> v_emp.id then raise exception 'IDEMPOTENCY_CONFLICT' using errcode = '23505'; end if;
+    return jsonb_build_object('event_id', v_existing.id, 'status', v_existing.event_status,
+      'risk_tier', v_existing.risk_tier, 'reason_codes', v_existing.reason_codes, 'replayed', true);
+  end if;
+
+  -- device
+  if p_source in ('android','ios') then
+    select * into v_dev from app.devices where id = p_device and organization_id = p_org;
+    if not found or v_dev.status <> 'active' or v_dev.employee_id <> v_emp.id then
+      rej := array_append(rej, 'DEVICE_NOT_BOUND'::text); v_dev := null;
+    else update app.devices set last_seen_at = v_now where id = v_dev.id; end if;
+  else
+    med := array_append(med, 'CHANNEL_WEAK_EVIDENCE'::text);
+  end if;
+  if p_integrity_ok is not true then rej := array_append(rej, 'DEVICE_INTEGRITY_FAIL'::text); end if;
+  if p_face_ok is not true or p_liveness_ok is not true then hi := array_append(hi, 'FACE_FAILED'::text); end if;
+
+  -- shift and site (supports overnight shifts)
+  v_today := (v_now at time zone v_org.timezone)::date;
+  select a.id, a.site_id, a.work_date, sh.start_local, sh.end_local, sh.crosses_midnight into v_asg
+    from app.shift_assignments a join app.shifts sh on sh.id = a.shift_id and sh.organization_id = a.organization_id
+   where a.employee_id = v_emp.id and a.organization_id = p_org
+     and (a.work_date = v_today or (a.work_date = v_today - 1 and sh.crosses_midnight))
+   order by a.work_date desc limit 1;
+  if not found then
+    med := array_append(med, 'NO_SCHEDULED_SHIFT'::text);
+  else
+    v_start := ((v_asg.work_date + v_asg.start_local) at time zone v_org.timezone);
+    v_end := ((v_asg.work_date + case when v_asg.crosses_midnight then 1 else 0 end + v_asg.end_local) at time zone v_org.timezone);
+    select * into v_site from app.sites where id = v_asg.site_id and organization_id = p_org;
+  end if;
+
+  -- location (server decides; outside the boundary is blocked, never "approved by QR")
+  if v_site.id is not null then
+    if p_lat is null or p_lng is null or p_accuracy_m is null or p_location_captured_at is null then
+      rej := array_append(rej, 'LOC_MISSING'::text);
+    else
+      select inside, boundary_m into v_inside, v_edge from app.site_presence(v_site, p_lat::double precision, p_lng::double precision);
+      v_dist := v_edge;
+      if v_inside is null then med := array_append(med, 'SITE_HAS_NO_GEOFENCE'::text);
+      elsif not p_offline and p_location_captured_at < v_now - make_interval(secs => v_site.location_max_age_s) then
+        rej := array_append(rej, 'LOC_STALE'::text);
+      elsif not v_inside and v_edge > p_accuracy_m then rej := array_append(rej, 'LOC_OUTSIDE_FENCE'::text);
+      elsif p_accuracy_m > v_site.accuracy_limit_m or not v_inside then
+        if p_second_factor is null then rej := array_append(rej, 'LOC_LOW_ACCURACY'::text);
+        else med := array_append(med, 'LOC_LOW_ACCURACY_SECOND_FACTOR'::text); end if;
+      end if;
+    end if;
+  end if;
+
+  -- time integrity
+  if abs(coalesce(p_clock_offset_s, 0)) > 300 or
+     (not p_offline and p_client_captured_at is not null and abs(extract(epoch from (v_now - p_client_captured_at))) > 300) then
+    med := array_append(med, 'TIME_DRIFT'::text); end if;
+  if p_offline and p_client_captured_at is not null and v_now - p_client_captured_at > interval '30 minutes' then
+    info := array_append(info, 'DELAYED_SYNC'::text); end if;
+
+  -- sequence rules
+  select * into v_prev from app.attendance_events
+   where employee_id = v_emp.id and organization_id = p_org and event_status <> 'rejected'
+     and server_received_at > v_now - interval '20 hours'
+   order by seq desc limit 1;
+  if p_event_type = 'clock_in' and found and v_prev.event_type in ('clock_in','break_start','break_end') then
+    rej := array_append(rej, 'ALREADY_CLOCKED_IN'::text); end if;
+  if p_event_type = 'clock_out' and (not found or v_prev.event_type = 'clock_out') then
+    rej := array_append(rej, 'NOT_CLOCKED_IN'::text); end if;
+  if p_event_type = 'clock_out' and v_end is not null and v_now < v_end and not exists (
+       select 1 from app.early_leave_requests r where r.employee_id = v_emp.id and r.organization_id = p_org
+         and r.work_date = v_asg.work_date and r.status = 'approved') then
+    rej := array_append(rej, 'EARLY_CLOCK_OUT'::text); end if;
+
+  if array_length(rej,1) > 0 then
+    v_status := 'rejected'; v_tier := case when rej && array['DEVICE_INTEGRITY_FAIL','DEVICE_NOT_BOUND'] then 'high' else 'medium' end;
+  elsif array_length(hi,1) > 0 then v_status := 'review'; v_tier := 'high';
+  elsif array_length(med,1) > 0 then v_status := 'review'; v_tier := 'medium';
+  else v_status := 'accepted'; v_tier := 'low'; end if;
+  v_codes := rej || hi || med || info;
+
+  insert into app.attendance_events(organization_id, employee_id, site_id, shift_assignment_id, event_type, event_status, source,
+      client_captured_at, idempotency_key, latitude, longitude, accuracy_m, location_captured_at, device_reference,
+      policy_reason, created_by_user_id, risk_tier, reason_codes, distance_m, device_id, face_ok, liveness_ok,
+      second_factor, clock_offset_s)
+  values (p_org, v_emp.id, v_site.id, v_asg.id, p_event_type, v_status, p_source, p_client_captured_at, p_idempotency_key,
+      p_lat, p_lng, p_accuracy_m, p_location_captured_at, p_device::text, array_to_string(v_codes, ','),
+      app.current_auth_user_id(), v_tier, v_codes, round(v_dist, 1), v_dev.id, p_face_ok, p_liveness_ok,
+      p_second_factor, p_clock_offset_s)
+  returning id into v_id;
+
+  if v_status <> 'accepted' then
+    insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, metadata)
+    values (p_org, app.current_auth_user_id(), 'attendance.' || v_status, 'attendance_event', v_id,
+            jsonb_build_object('reason_codes', v_codes, 'risk_tier', v_tier));
+  end if;
+  return jsonb_build_object('event_id', v_id, 'status', v_status, 'risk_tier', v_tier, 'reason_codes', v_codes,
+                            'server_time', v_now, 'replayed', false);
+end $$;
+revoke all on function app.record_attendance_event(uuid,uuid,text,uuid,numeric,numeric,numeric,timestamptz,boolean,boolean,text,boolean,integer,boolean,timestamptz,text) from public;
+
+-- ========================================================================
+-- db/migrations/202612210011_workspace_commands.sql
+-- ========================================================================
+
+-- Role-gated read and write commands that power every role's pages.
+-- Same rules as before: the runtime role gets EXECUTE only (migration 012), identity comes from
+-- app.auth_user_id set by the verified server handler, and each command checks the caller's role.
+
+-- The effective-status view from migration 007 was created before the hash-chain columns existed
+-- (e.* is expanded at creation time). Recreate it so it includes seq, prev_hash and hash.
+drop view if exists app.attendance_events_effective;
+create view app.attendance_events_effective with (security_invoker = true) as
+select e.*, r.decision as review_decision, r.reason as review_reason, r.created_at as reviewed_at,
+       case when r.decision = 'accepted' then 'accepted'
+            when r.decision = 'rejected' then 'rejected'
+            when r.decision = 'correction_requested' then 'review'
+            else e.event_status end as effective_status
+from app.attendance_events e
+left join lateral (select decision, reason, created_at from app.attendance_reviews x
+                   where x.attendance_event_id = e.id and x.organization_id = e.organization_id
+                   order by created_at desc limit 1) r on true;
+
+create table if not exists app.member_invitations (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references app.organizations(id) on delete restrict,
+  email text not null check (email = lower(email) and position('@' in email) > 1),
+  role text not null check (role in ('admin','hr_manager','supervisor','auditor')),
+  status text not null default 'pending' check (status in ('pending','accepted','revoked')),
+  invited_by_user_id text not null,
+  created_at timestamptz not null default now(),
+  accepted_at timestamptz
+);
+create unique index if not exists member_invitations_pending_unique
+  on app.member_invitations(organization_id, email) where status = 'pending';
+alter table app.member_invitations enable row level security;
+
+create or replace function app.require_role(p_org uuid, p_roles text[]) returns void
+language plpgsql stable security definer set search_path = app, pg_temp set row_security = off as $$
+begin
+  if not app.has_organization_role(p_org, p_roles) then
+    raise exception 'FORBIDDEN' using errcode = '42501'; end if;
+end $$;
+
+-- ---------- overview ----------
+create or replace function app.org_overview(p_org uuid) returns jsonb
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+declare o app.organizations; v_role text; v_today date;
+begin
+  select m.role into v_role from app.organization_memberships m
+   where m.organization_id = p_org and m.auth_user_id = app.current_auth_user_id() and m.status = 'active';
+  if v_role is null then raise exception 'FORBIDDEN' using errcode = '42501'; end if;
+  select * into o from app.organizations where id = p_org;
+  v_today := (now() at time zone o.timezone)::date;
+  return jsonb_build_object(
+    'organization', jsonb_build_object('id', o.id, 'name', o.display_name, 'slug', o.slug, 'status', o.status, 'timezone', o.timezone),
+    'role', v_role,
+    'counts', jsonb_build_object(
+      'employees_active', (select count(*) from app.employees where organization_id = p_org and employment_status = 'active'),
+      'employees_invited', (select count(*) from app.employees where organization_id = p_org and employment_status = 'invited'),
+      'sites', (select count(*) from app.sites where organization_id = p_org and status = 'active'),
+      'events_today', (select count(*) from app.attendance_events where organization_id = p_org
+                        and (server_received_at at time zone o.timezone)::date = v_today and event_status <> 'rejected'),
+      'open_reviews', (select count(*) from app.attendance_events_effective where organization_id = p_org
+                        and event_status = 'review' and effective_status = 'review'),
+      'pending_early_leave', (select count(*) from app.early_leave_requests where organization_id = p_org and status = 'pending'),
+      'active_devices', (select count(*) from app.devices where organization_id = p_org and status = 'active')));
+end $$;
+
+create or replace function app.start_trial(p_org uuid) returns void
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+begin
+  perform app.require_role(p_org, array['owner']);
+  update app.organizations set status = 'trial', updated_at = now() where id = p_org and status = 'pending';
+  if not found then raise exception 'NOT_PENDING' using errcode = '55000'; end if;
+  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, reason)
+  values (p_org, app.current_auth_user_id(), 'organization.trial_started', 'organization', p_org, 'Owner started trial');
+end $$;
+
+-- ---------- people ----------
+create or replace function app.list_members(p_org uuid) returns jsonb
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+begin
+  perform app.require_role(p_org, array['owner','admin','hr_manager','auditor']);
+  return jsonb_build_object(
+   'members', (select coalesce(jsonb_agg(jsonb_build_object('email', email, 'role', role, 'status', status) order by role, email), '[]')
+               from app.organization_memberships where organization_id = p_org),
+   'invitations', (select coalesce(jsonb_agg(jsonb_build_object('email', email, 'role', role, 'status', status) order by created_at desc), '[]')
+               from app.member_invitations where organization_id = p_org and status = 'pending'));
+end $$;
+
+create or replace function app.invite_member(p_org uuid, p_email text, p_role text) returns uuid
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+declare v_id uuid; v_email text := lower(trim(p_email));
+begin
+  perform app.require_role(p_org, array['owner','admin']);
+  if p_role = 'admin' and not app.has_organization_role(p_org, array['owner']) then
+    raise exception 'FORBIDDEN' using errcode = '42501'; end if;       -- only owners create admins
+  insert into app.member_invitations(organization_id, email, role, invited_by_user_id)
+  values (p_org, v_email, p_role, app.current_auth_user_id()) returning id into v_id;
+  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, metadata)
+  values (p_org, app.current_auth_user_id(), 'member.invited', 'invitation', v_id, jsonb_build_object('role', p_role));
+  return v_id;
+end $$;
+
+create or replace function app.list_employees(p_org uuid) returns jsonb
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+begin
+  perform app.require_role(p_org, array['owner','admin','hr_manager','supervisor','auditor']);
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'employee_number', employee_number,
+            'name', first_name || ' ' || last_name, 'work_email', work_email, 'department', department,
+            'job_title', job_title, 'status', employment_status) order by employee_number), '[]')
+          from app.employees where organization_id = p_org);
+end $$;
+
+create or replace function app.create_employee(p_org uuid, p_number text, p_first text, p_last text,
+  p_email text, p_phone text default null, p_department text default null, p_title text default null) returns uuid
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+declare v_id uuid;
+begin
+  perform app.require_role(p_org, array['owner','admin','hr_manager']);
+  if p_email is null or position('@' in p_email) < 2 then raise exception 'EMAIL_REQUIRED' using errcode = '22023'; end if;
+  insert into app.employees(organization_id, employee_number, first_name, last_name, work_email, phone, department, job_title, employment_status)
+  values (p_org, trim(p_number), trim(p_first), trim(p_last), lower(trim(p_email)), p_phone, p_department, p_title, 'invited')
+  returning id into v_id;
+  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id)
+  values (p_org, app.current_auth_user_id(), 'employee.created', 'employee', v_id);
+  return v_id;
+end $$;
+
+-- Called by the server only after the identity's email is VERIFIED. Links invitations to the account.
+create or replace function app.claim_invitations(p_email text) returns integer
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+declare v_user text := app.current_auth_user_id(); v_email text := lower(trim(p_email)); v_n integer := 0; r record; v_mid uuid;
+begin
+  if v_user is null then raise exception 'Authentication required' using errcode = '28000'; end if;
+  for r in select * from app.member_invitations where email = v_email and status = 'pending' for update loop
+    insert into app.organization_memberships(organization_id, auth_user_id, email, role, status, invited_by_user_id)
+    values (r.organization_id, v_user, v_email, r.role, 'active', r.invited_by_user_id)
+    on conflict (organization_id, auth_user_id) do nothing;
+    update app.member_invitations set status = 'accepted', accepted_at = now() where id = r.id;
+    insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, metadata)
+    values (r.organization_id, v_user, 'member.joined', 'invitation', r.id, jsonb_build_object('role', r.role));
+    v_n := v_n + 1;
+  end loop;
+  for r in select * from app.employees where lower(work_email) = v_email and auth_user_id is null and employment_status = 'invited' for update loop
+    insert into app.organization_memberships(organization_id, auth_user_id, email, role, status)
+    values (r.organization_id, v_user, v_email, 'employee', 'active')
+    on conflict (organization_id, auth_user_id) do nothing;
+    select id into v_mid from app.organization_memberships where organization_id = r.organization_id and auth_user_id = v_user;
+    update app.employees set auth_user_id = v_user, membership_id = v_mid, employment_status = 'active', updated_at = now() where id = r.id;
+    insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id)
+    values (r.organization_id, v_user, 'employee.activated', 'employee', r.id);
+    v_n := v_n + 1;
+  end loop;
+  return v_n;
+end $$;
+
+-- ---------- sites, shifts, roster ----------
+create or replace function app.list_sites(p_org uuid) returns jsonb
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+begin
+  perform app.require_role(p_org, array['owner','admin','hr_manager','supervisor','auditor','employee']);
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'name', name, 'address', address, 'latitude', latitude,
+           'longitude', longitude, 'radius_m', geofence_radius_m, 'polygon', geofence_polygon,
+           'accuracy_limit_m', accuracy_limit_m, 'status', status) order by name), '[]')
+          from app.sites where organization_id = p_org);
+end $$;
+
+create or replace function app.create_site(p_org uuid, p_name text, p_address text, p_lat numeric, p_lng numeric,
+  p_radius integer, p_accuracy_limit integer default 50) returns uuid
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+declare v_id uuid;
+begin
+  perform app.require_role(p_org, array['owner','admin','hr_manager']);
+  insert into app.sites(organization_id, name, address, latitude, longitude, geofence_radius_m, accuracy_limit_m)
+  values (p_org, trim(p_name), p_address, p_lat, p_lng, p_radius, p_accuracy_limit) returning id into v_id;
+  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id)
+  values (p_org, app.current_auth_user_id(), 'site.created', 'site', v_id);
+  return v_id;
+end $$;
+
+create or replace function app.create_shift(p_org uuid, p_name text, p_start time, p_end time, p_grace integer default 10) returns uuid
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+declare v_id uuid;
+begin
+  perform app.require_role(p_org, array['owner','admin','hr_manager']);
+  insert into app.shifts(organization_id, name, start_local, end_local, crosses_midnight, grace_period_minutes)
+  values (p_org, trim(p_name), p_start, p_end, p_end <= p_start, p_grace) returning id into v_id;
+  return v_id;
+end $$;
+
+create or replace function app.list_shifts(p_org uuid) returns jsonb
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+begin
+  perform app.require_role(p_org, array['owner','admin','hr_manager','supervisor','auditor']);
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'name', name, 'start', to_char(start_local,'HH24:MI'),
+           'end', to_char(end_local,'HH24:MI'), 'crosses_midnight', crosses_midnight, 'grace', grace_period_minutes) order by start_local), '[]')
+          from app.shifts where organization_id = p_org and status = 'active');
+end $$;
+
+create or replace function app.assign_shift(p_org uuid, p_employee uuid, p_site uuid, p_shift uuid, p_date date) returns uuid
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+declare v_id uuid;
+begin
+  perform app.require_role(p_org, array['owner','admin','hr_manager','supervisor']);
+  insert into app.shift_assignments(organization_id, employee_id, site_id, shift_id, work_date, assigned_by_user_id)
+  values (p_org, p_employee, p_site, p_shift, p_date, app.current_auth_user_id()) returning id into v_id;
+  return v_id;
+end $$;
+
+create or replace function app.list_assignments(p_org uuid, p_from date, p_days integer default 7) returns jsonb
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+begin
+  perform app.require_role(p_org, array['owner','admin','hr_manager','supervisor','auditor']);
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'date', a.work_date, 'employee', e.first_name || ' ' || e.last_name,
+           'site', s.name, 'shift', sh.name, 'start', to_char(sh.start_local,'HH24:MI'), 'end', to_char(sh.end_local,'HH24:MI'))
+           order by a.work_date, e.employee_number), '[]')
+          from app.shift_assignments a
+          join app.employees e on e.id = a.employee_id and e.organization_id = a.organization_id
+          join app.sites s on s.id = a.site_id and s.organization_id = a.organization_id
+          join app.shifts sh on sh.id = a.shift_id and sh.organization_id = a.organization_id
+          where a.organization_id = p_org and a.work_date >= p_from and a.work_date < p_from + least(greatest(p_days,1),31));
+end $$;
+
+-- ---------- attendance ----------
+create or replace function app.list_attendance(p_org uuid, p_limit integer default 50, p_only_review boolean default false) returns jsonb
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+begin
+  perform app.require_role(p_org, array['owner','admin','hr_manager','supervisor','auditor']);
+  return (select coalesce(jsonb_agg(x order by (x->>'at') desc), '[]') from (
+    select jsonb_build_object('id', v.id, 'employee', e.first_name || ' ' || e.last_name, 'employee_number', e.employee_number,
+      'event_type', v.event_type, 'status', v.effective_status, 'original_status', v.event_status, 'risk_tier', v.risk_tier,
+      'reason_codes', v.reason_codes, 'at', v.server_received_at, 'distance_m', v.distance_m,
+      'face_ok', v.face_ok, 'review_decision', v.review_decision, 'review_reason', v.review_reason) as x
+    from app.attendance_events_effective v
+    join app.employees e on e.id = v.employee_id and e.organization_id = v.organization_id
+    where v.organization_id = p_org
+      and (not p_only_review or (v.event_status = 'review' and v.effective_status = 'review'))
+    order by v.server_received_at desc limit least(greatest(p_limit,1),200)) s);
+end $$;
+
+create or replace function app.my_today(p_org uuid) returns jsonb
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+declare v_emp app.employees; o app.organizations; v_a record; v_last record; v_today date;
+begin
+  select * into v_emp from app.employees where organization_id = p_org and auth_user_id = app.current_auth_user_id() and employment_status = 'active';
+  if not found then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
+  select * into o from app.organizations where id = p_org;
+  v_today := (now() at time zone o.timezone)::date;
+  select a.work_date, a.site_id, s.name as site_name, s.latitude, s.longitude, s.geofence_radius_m, sh.name as shift_name,
+         to_char(sh.start_local,'HH24:MI') as st, to_char(sh.end_local,'HH24:MI') as en, a.id as assignment_id into v_a
+    from app.shift_assignments a join app.shifts sh on sh.id = a.shift_id and sh.organization_id = a.organization_id
+    join app.sites s on s.id = a.site_id and s.organization_id = a.organization_id
+   where a.employee_id = v_emp.id and a.organization_id = p_org
+     and (a.work_date = v_today or (a.work_date = v_today - 1 and sh.crosses_midnight))
+   order by a.work_date desc limit 1;
+  select event_type, effective_status, server_received_at into v_last from app.attendance_events_effective
+   where employee_id = v_emp.id and organization_id = p_org and event_status <> 'rejected'
+     and server_received_at > now() - interval '20 hours' order by seq desc limit 1;
+  return jsonb_build_object('employee', jsonb_build_object('name', v_emp.first_name || ' ' || v_emp.last_name, 'number', v_emp.employee_number),
+    'organization_status', o.status, 'timezone', o.timezone,
+    'shift', case when v_a.assignment_id is null then null else jsonb_build_object('date', v_a.work_date, 'name', v_a.shift_name,
+        'start', v_a.st, 'end', v_a.en, 'site', v_a.site_name) end,
+    'last_event', case when v_last.event_type is null then null else jsonb_build_object('type', v_last.event_type,
+        'status', v_last.effective_status, 'at', v_last.server_received_at) end,
+    'clocked_in', coalesce(v_last.event_type in ('clock_in','break_start','break_end'), false),
+    'device', (select jsonb_build_object('id', d.id, 'platform', d.platform) from app.devices d
+                where d.employee_id = v_emp.id and d.status = 'active'),
+    'early_leave', (select jsonb_build_object('id', r.id, 'status', r.status) from app.early_leave_requests r
+                where r.employee_id = v_emp.id and r.work_date = v_a.work_date order by r.created_at desc limit 1));
+end $$;
+
+create or replace function app.my_attendance(p_org uuid, p_limit integer default 30) returns jsonb
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+declare v_emp uuid := app.current_employee_id(p_org);
+begin
+  if v_emp is null then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'event_type', event_type, 'status', effective_status,
+            'reason_codes', reason_codes, 'at', server_received_at, 'review_reason', review_reason) order by server_received_at desc), '[]')
+          from (select * from app.attendance_events_effective where employee_id = v_emp and organization_id = p_org
+                order by server_received_at desc limit least(greatest(p_limit,1),100)) t);
+end $$;
+
+create or replace function app.list_early_leave(p_org uuid) returns jsonb
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+declare v_approver boolean := app.has_organization_role(p_org, array['owner','admin','hr_manager','supervisor']);
+        v_emp uuid := app.current_employee_id(p_org);
+begin
+  if not v_approver and v_emp is null then raise exception 'FORBIDDEN' using errcode = '42501'; end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'employee', e.first_name || ' ' || e.last_name, 'date', r.work_date,
+            'reason', r.reason, 'status', r.status, 'decision_reason', r.decision_reason) order by r.created_at desc), '[]')
+          from app.early_leave_requests r join app.employees e on e.id = r.employee_id and e.organization_id = r.organization_id
+          where r.organization_id = p_org and (v_approver or r.employee_id = v_emp));
+end $$;
+
+-- ---------- audit ----------
+create or replace function app.list_audit(p_org uuid, p_limit integer default 50) returns jsonb
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+begin
+  perform app.require_role(p_org, array['owner','admin','auditor']);
+  return jsonb_build_object(
+    'attendance_chain_ok', app.verify_chain('attendance_events', p_org),
+    'audit_chain_ok', app.verify_chain('audit_events', p_org),
+    'events', (select coalesce(jsonb_agg(jsonb_build_object('at', created_at, 'action', action, 'target_type', target_type,
+               'reason', reason) order by created_at desc), '[]')
+               from (select * from app.audit_events where organization_id = p_org order by created_at desc
+                     limit least(greatest(p_limit,1),200)) t));
+end $$;
+
+do $$ declare f text; begin
+  for f in select p.oid::regprocedure::text from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'app' and p.proname in ('require_role','org_overview','start_trial','list_members','invite_member','list_employees',
+             'create_employee','claim_invitations','list_sites','create_site','create_shift','list_shifts','assign_shift','list_assignments',
+             'list_attendance','my_today','my_attendance','list_early_leave','list_audit')
+  loop execute format('revoke all on function %s from public', f); end loop;
+end $$;
+
+-- ========================================================================
+-- db/migrations/202612210013_biometrics_and_management.sql
+-- ========================================================================
+
+-- REGISTAFY migration 0013: WebAuthn biometrics (fingerprint / Face ID / Windows Hello),
+-- face-capture evidence metadata, reserved slug guard, and management commands.
+-- Runtime role continues to receive EXECUTE only (migration 0014); zero table grants.
+
+-- ---------- 1. WebAuthn platform biometric credentials ----------
+create table if not exists app.biometric_credentials (
+  id uuid primary key default gen_random_uuid(),
+  auth_user_id text not null,
+  credential_id text not null unique check (length(credential_id) between 16 and 1024),
+  public_key_spki text not null check (length(public_key_spki) between 40 and 4096),
+  algorithm integer not null check (algorithm in (-7, -257)), -- ES256 (-7) or RS256 (-257)
+  sign_count bigint not null default 0 check (sign_count >= 0),
+  device_label text not null default 'This device' check (length(trim(device_label)) between 1 and 80),
+  transports text[] not null default '{}',
+  status text not null default 'active' check (status in ('active', 'revoked')),
+  created_at timestamptz not null default now(),
+  last_used_at timestamptz,
+  revoked_at timestamptz
+);
+create index if not exists biometric_credentials_user_status
+  on app.biometric_credentials(auth_user_id, status);
+alter table app.biometric_credentials enable row level security;
+
+create table if not exists app.biometric_challenges (
+  id uuid primary key default gen_random_uuid(),
+  auth_user_id text not null,
+  organization_id uuid references app.organizations(id) on delete restrict,
+  challenge text not null unique check (length(challenge) between 24 and 256),
+  purpose text not null check (purpose in ('register', 'authenticate', 'clock_in', 'clock_out', 'break_start', 'break_end', 'device_verify')),
+  expires_at timestamptz not null,
+  used_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists biometric_challenges_user_created
+  on app.biometric_challenges(auth_user_id, created_at desc);
+alter table app.biometric_challenges enable row level security;
+
+create table if not exists app.biometric_verifications (
+  id uuid primary key default gen_random_uuid(),
+  auth_user_id text not null,
+  organization_id uuid references app.organizations(id) on delete restrict,
+  credential_id uuid not null references app.biometric_credentials(id) on delete restrict,
+  purpose text not null check (purpose in ('authenticate', 'clock_in', 'clock_out', 'break_start', 'break_end', 'device_verify')),
+  user_verified boolean not null default false,
+  verified_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  consumed_at timestamptz,
+  attendance_event_id uuid
+);
+create index if not exists biometric_verifications_lookup
+  on app.biometric_verifications(auth_user_id, id, consumed_at);
+alter table app.biometric_verifications enable row level security;
+
+-- Append-only supplementary evidence attached to attendance events (avoids mutating
+-- immutable attendance_events rows and keeps the 16-arg record_attendance_event stable).
+create table if not exists app.attendance_evidence (
+  attendance_event_id uuid primary key,
+  organization_id uuid not null references app.organizations(id) on delete restrict,
+  biometric_verification_id uuid references app.biometric_verifications(id) on delete restrict,
+  biometric_verified boolean not null default false,
+  face_capture_sha256 text check (face_capture_sha256 is null or face_capture_sha256 ~ '^[0-9a-f]{64}$'),
+  face_provider text not null default 'none' check (face_provider in ('none', 'web_capture_only', 'external_pad', 'dev_override')),
+  created_at timestamptz not null default now(),
+  foreign key (attendance_event_id, organization_id)
+    references app.attendance_events(id, organization_id) on delete restrict
+);
+alter table app.attendance_evidence enable row level security;
+
+drop trigger if exists attendance_evidence_immutable on app.attendance_evidence;
+create trigger attendance_evidence_immutable
+  before update or delete on app.attendance_evidence
+  for each row execute function app.reject_immutable_mutation();
+
+create or replace function app.create_biometric_challenge(
+  p_challenge text,
+  p_purpose text,
+  p_org uuid default null
+)
+returns uuid
+language plpgsql security definer set search_path = app, pg_temp set row_security = off
+as $$
+declare
+  v_user text := app.current_auth_user_id();
+  v_id uuid;
+begin
+  if v_user is null then raise exception 'Authentication required' using errcode = '28000'; end if;
+  if p_challenge is null or length(p_challenge) < 24 or length(p_challenge) > 256 then
+    raise exception 'INVALID_CHALLENGE' using errcode = '22023';
+  end if;
+  if p_purpose not in ('register','authenticate','clock_in','clock_out','break_start','break_end','device_verify') then
+    raise exception 'INVALID_PURPOSE' using errcode = '22023';
+  end if;
+  if (select count(*) from app.biometric_challenges
+      where auth_user_id = v_user and created_at > now() - interval '10 minutes') >= 20 then
+    raise exception 'RATE_LIMITED' using errcode = '54000';
+  end if;
+  insert into app.biometric_challenges(auth_user_id, organization_id, challenge, purpose, expires_at)
+  values (v_user, p_org, p_challenge, p_purpose, now() + interval '5 minutes')
+  returning id into v_id;
+  return v_id;
+end $$;
+
+create or replace function app.consume_biometric_challenge(
+  p_challenge text,
+  p_purpose text
+)
+returns jsonb
+language plpgsql security definer set search_path = app, pg_temp set row_security = off
+as $$
+declare
+  v_user text := app.current_auth_user_id();
+  v_row app.biometric_challenges;
+begin
+  if v_user is null then raise exception 'Authentication required' using errcode = '28000'; end if;
+  select * into v_row from app.biometric_challenges
+   where challenge = p_challenge and auth_user_id = v_user and purpose = p_purpose
+   for update;
+  if not found or v_row.used_at is not null or v_row.expires_at < now() then
+    raise exception 'CHALLENGE_INVALID' using errcode = '28000';
+  end if;
+  update app.biometric_challenges set used_at = now() where id = v_row.id;
+  return jsonb_build_object('id', v_row.id, 'organization_id', v_row.organization_id, 'purpose', v_row.purpose);
+end $$;
+
+create or replace function app.register_biometric_credential(
+  p_credential_id text,
+  p_public_key_spki text,
+  p_algorithm integer,
+  p_device_label text default 'This device',
+  p_transports text[] default '{}',
+  p_sign_count bigint default 0
+)
+returns uuid
+language plpgsql security definer set search_path = app, pg_temp set row_security = off
+as $$
+declare
+  v_user text := app.current_auth_user_id();
+  v_id uuid;
+begin
+  if v_user is null then raise exception 'Authentication required' using errcode = '28000'; end if;
+  if (select count(*) from app.biometric_credentials where auth_user_id = v_user and status = 'active') >= 5 then
+    raise exception 'CREDENTIAL_LIMIT_REACHED' using errcode = '54000';
+  end if;
+  insert into app.biometric_credentials(auth_user_id, credential_id, public_key_spki, algorithm, device_label, transports, sign_count)
+  values (v_user, p_credential_id, p_public_key_spki, p_algorithm, left(trim(coalesce(nullif(p_device_label,''), 'This device')), 80), coalesce(p_transports, '{}'), greatest(coalesce(p_sign_count, 0), 0))
+  returning id into v_id;
+  insert into app.audit_events(actor_user_id, action, target_type, target_id, metadata)
+  values (v_user, 'biometric.enrolled', 'biometric_credential', v_id, jsonb_build_object('label', left(trim(coalesce(nullif(p_device_label,''), 'This device')), 80)));
+  return v_id;
+end $$;
+
+create or replace function app.list_my_biometrics()
+returns jsonb
+language sql stable security definer set search_path = app, pg_temp set row_security = off
+as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'id', id,
+    'credential_id', credential_id,
+    'device_label', device_label,
+    'transports', transports,
+    'status', status,
+    'created_at', created_at,
+    'last_used_at', last_used_at
+  ) order by created_at desc), '[]'::jsonb)
+  from app.biometric_credentials
+  where auth_user_id = app.current_auth_user_id()
+    and status = 'active'
+$$;
+
+create or replace function app.get_biometric_credential_for_auth(p_credential_id text)
+returns jsonb
+language sql stable security definer set search_path = app, pg_temp set row_security = off
+as $$
+  select jsonb_build_object(
+    'id', id,
+    'credential_id', credential_id,
+    'public_key_spki', public_key_spki,
+    'algorithm', algorithm,
+    'sign_count', sign_count,
+    'device_label', device_label
+  )
+  from app.biometric_credentials
+  where auth_user_id = app.current_auth_user_id()
+    and credential_id = p_credential_id
+    and status = 'active'
+  limit 1
+$$;
+
+create or replace function app.record_biometric_verification(
+  p_credential_uuid uuid,
+  p_new_sign_count bigint,
+  p_purpose text,
+  p_org uuid default null,
+  p_user_verified boolean default true
+)
+returns uuid
+language plpgsql security definer set search_path = app, pg_temp set row_security = off
+as $$
+declare
+  v_user text := app.current_auth_user_id();
+  v_cred app.biometric_credentials;
+  v_id uuid;
+begin
+  if v_user is null then raise exception 'Authentication required' using errcode = '28000'; end if;
+  select * into v_cred from app.biometric_credentials
+   where id = p_credential_uuid and auth_user_id = v_user and status = 'active' for update;
+  if not found then raise exception 'CREDENTIAL_NOT_FOUND' using errcode = '42501'; end if;
+  -- Replay protection: when authenticator tracks a nonzero counter, it must strictly increase.
+  if v_cred.sign_count > 0 and p_new_sign_count <= v_cred.sign_count then
+    raise exception 'SIGN_COUNT_REPLAY' using errcode = '28000';
+  end if;
+  update app.biometric_credentials
+     set sign_count = greatest(p_new_sign_count, sign_count), last_used_at = now()
+   where id = v_cred.id;
+  insert into app.biometric_verifications(auth_user_id, organization_id, credential_id, purpose, user_verified, expires_at)
+  values (v_user, p_org, v_cred.id, p_purpose, coalesce(p_user_verified, false), now() + interval '5 minutes')
+  returning id into v_id;
+  return v_id;
+end $$;
+
+create or replace function app.revoke_my_biometric(p_credential_uuid uuid)
+returns void
+language plpgsql security definer set search_path = app, pg_temp set row_security = off
+as $$
+declare
+  v_user text := app.current_auth_user_id();
+begin
+  if v_user is null then raise exception 'Authentication required' using errcode = '28000'; end if;
+  update app.biometric_credentials
+     set status = 'revoked', revoked_at = now()
+   where id = p_credential_uuid and auth_user_id = v_user and status = 'active';
+  if not found then raise exception 'CREDENTIAL_NOT_FOUND' using errcode = '42501'; end if;
+  insert into app.audit_events(actor_user_id, action, target_type, target_id)
+  values (v_user, 'biometric.revoked', 'biometric_credential', p_credential_uuid);
+end $$;
+
+create or replace function app.attach_attendance_evidence(
+  p_org uuid,
+  p_event_id uuid,
+  p_verification_id uuid default null,
+  p_face_capture_sha256 text default null,
+  p_face_provider text default 'none'
+)
+returns boolean
+language plpgsql security definer set search_path = app, pg_temp set row_security = off
+as $$
+declare
+  v_user text := app.current_auth_user_id();
+  v_emp uuid := app.current_employee_id(p_org);
+  v_ver app.biometric_verifications;
+  v_bio_ok boolean := false;
+begin
+  if v_user is null or v_emp is null then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
+  if not exists (select 1 from app.attendance_events where id = p_event_id and organization_id = p_org and employee_id = v_emp) then
+    raise exception 'EVENT_NOT_FOUND' using errcode = '42501';
+  end if;
+  if exists (select 1 from app.attendance_evidence where attendance_event_id = p_event_id) then
+    return true;
+  end if;
+  if p_verification_id is not null then
+    select * into v_ver from app.biometric_verifications
+     where id = p_verification_id
+       and auth_user_id = v_user
+       and (organization_id is null or organization_id = p_org)
+       and consumed_at is null
+       and expires_at >= now()
+     for update;
+    if found and v_ver.user_verified then
+      v_bio_ok := true;
+      update app.biometric_verifications set consumed_at = now(), attendance_event_id = p_event_id where id = v_ver.id;
+    end if;
+  end if;
+  insert into app.attendance_evidence(attendance_event_id, organization_id, biometric_verification_id, biometric_verified, face_capture_sha256, face_provider)
+  values (p_event_id, p_org, case when v_bio_ok then p_verification_id else null end, v_bio_ok, nullif(lower(trim(p_face_capture_sha256)), ''), coalesce(nullif(p_face_provider,''), 'none'));
+  return v_bio_ok;
+end $$;
+
+-- ---------- 2. Reserved slug guard on organisation creation ----------
+create or replace function app.create_organization(
+  p_legal_name text,
+  p_display_name text,
+  p_slug text,
+  p_email text,
+  p_timezone text default 'Africa/Lagos'
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = app, pg_temp
+set row_security = off
+as $$
+declare
+  v_user_id text;
+  v_slug text;
+  v_organization_id uuid;
+begin
+  v_user_id := app.current_auth_user_id();
+  if v_user_id is null or length(trim(v_user_id)) = 0 then
+    raise exception 'Authentication required' using errcode = '28000';
+  end if;
+  if p_email is null or length(trim(p_email)) < 5 then
+    raise exception 'A verified account email is required' using errcode = '22023';
+  end if;
+  v_slug := lower(trim(p_slug));
+  if v_slug = any(array['admin','api','app','www','workspace','employee','employees','login','signin','sign-in','signup','sign-up','register','support','billing','help','status','auth','mail','static','cdn','root','system','registafy']) then
+    raise exception 'RESERVED_SLUG' using errcode = '23505';
+  end if;
+  if p_timezone is null or not exists (
+    select 1 from pg_catalog.pg_timezone_names where name = p_timezone
+  ) then
+    raise exception 'Invalid organisation timezone' using errcode = '22023';
+  end if;
+
+  insert into app.organizations (legal_name, display_name, slug, timezone, status)
+  values (trim(p_legal_name), trim(p_display_name), v_slug, p_timezone, 'pending')
+  returning id into v_organization_id;
+
+  insert into app.organization_memberships (
+    organization_id, auth_user_id, email, role, status
+  ) values (
+    v_organization_id, v_user_id, lower(trim(p_email)), 'owner', 'active'
+  );
+
+  insert into app.audit_events (
+    organization_id, actor_user_id, action, target_type, target_id, reason
+  ) values (
+    v_organization_id, v_user_id, 'organization.created', 'organization',
+    v_organization_id, 'Initial organisation provisioning'
+  );
+
+  return v_organization_id;
+end;
+$$;
+
+-- ---------- 3. Additional operational management commands ----------
+create or replace function app.activate_organization(p_org uuid) returns void
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+begin
+  perform app.require_role(p_org, array['owner']);
+  update app.organizations set status = 'active', updated_at = now() where id = p_org and status in ('pending','trial');
+  if not found then raise exception 'NOT_ACTIVATABLE' using errcode = '55000'; end if;
+  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, reason)
+  values (p_org, app.current_auth_user_id(), 'organization.activated', 'organization', p_org, 'Owner activated workspace');
+end $$;
+
+create or replace function app.list_members(p_org uuid) returns jsonb
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+begin
+  perform app.require_role(p_org, array['owner','admin','hr_manager','auditor']);
+  return jsonb_build_object(
+   'members', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'email', email, 'role', role, 'status', status) order by role, email), '[]')
+               from app.organization_memberships where organization_id = p_org),
+   'invitations', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'email', email, 'role', role, 'status', status, 'created_at', created_at) order by created_at desc), '[]')
+               from app.member_invitations where organization_id = p_org and status = 'pending'));
+end $$;
+
+create or replace function app.revoke_invitation(p_org uuid, p_invitation uuid) returns void
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+begin
+  perform app.require_role(p_org, array['owner','admin']);
+  update app.member_invitations set status = 'revoked'
+   where id = p_invitation and organization_id = p_org and status = 'pending';
+  if not found then raise exception 'INVITATION_NOT_FOUND' using errcode = '42501'; end if;
+  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id)
+  values (p_org, app.current_auth_user_id(), 'member.invitation_revoked', 'invitation', p_invitation);
+end $$;
+
+create or replace function app.update_employee_status(p_org uuid, p_employee uuid, p_status text, p_reason text default null) returns void
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+begin
+  perform app.require_role(p_org, array['owner','admin','hr_manager']);
+  if p_status not in ('invited','active','suspended','on_leave','terminated','archived') then
+    raise exception 'INVALID_STATUS' using errcode = '22023';
+  end if;
+  update app.employees set employment_status = p_status, updated_at = now()
+   where id = p_employee and organization_id = p_org;
+  if not found then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
+  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, reason, metadata)
+  values (p_org, app.current_auth_user_id(), 'employee.status_updated', 'employee', p_employee, nullif(trim(coalesce(p_reason,'')), ''), jsonb_build_object('status', p_status));
+end $$;
+
+create or replace function app.list_devices(p_org uuid) returns jsonb
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+begin
+  perform app.require_role(p_org, array['owner','admin','hr_manager','auditor']);
+  return (select coalesce(jsonb_agg(jsonb_build_object(
+    'id', d.id,
+    'employee', e.first_name || ' ' || e.last_name,
+    'employee_number', e.employee_number,
+    'platform', d.platform,
+    'status', d.status,
+    'integrity', d.integrity_verdict,
+    'activated_at', d.activated_at,
+    'last_seen_at', d.last_seen_at,
+    'status_reason', d.status_reason
+  ) order by d.created_at desc), '[]')
+  from app.devices d
+  join app.employees e on e.id = d.employee_id and e.organization_id = d.organization_id
+  where d.organization_id = p_org);
+end $$;
+
+create or replace function app.toggle_site_status(p_org uuid, p_site uuid, p_status text) returns void
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+begin
+  perform app.require_role(p_org, array['owner','admin','hr_manager']);
+  if p_status not in ('active','inactive') then raise exception 'INVALID_STATUS' using errcode = '22023'; end if;
+  update app.sites set status = p_status, updated_at = now() where id = p_site and organization_id = p_org;
+  if not found then raise exception 'SITE_NOT_FOUND' using errcode = '42501'; end if;
+  insert into app.audit_events(organization_id, actor_user_id, action, target_type, target_id, metadata)
+  values (p_org, app.current_auth_user_id(), 'site.status_updated', 'site', p_site, jsonb_build_object('status', p_status));
+end $$;
+
+-- Update attendance queries to expose biometric & face-capture evidence metadata.
+create or replace function app.list_attendance(p_org uuid, p_limit integer default 50, p_only_review boolean default false) returns jsonb
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+begin
+  perform app.require_role(p_org, array['owner','admin','hr_manager','supervisor','auditor']);
+  return (select coalesce(jsonb_agg(x order by (x->>'at') desc), '[]') from (
+    select jsonb_build_object('id', v.id, 'employee', e.first_name || ' ' || e.last_name, 'employee_number', e.employee_number,
+      'event_type', v.event_type, 'status', v.effective_status, 'original_status', v.event_status, 'risk_tier', v.risk_tier,
+      'reason_codes', v.reason_codes, 'at', v.server_received_at, 'distance_m', v.distance_m,
+      'face_ok', v.face_ok, 'review_decision', v.review_decision, 'review_reason', v.review_reason,
+      'biometric_verified', coalesce(ev.biometric_verified, false),
+      'face_capture_sha256', ev.face_capture_sha256,
+      'face_provider', coalesce(ev.face_provider, 'none')) as x
+    from app.attendance_events_effective v
+    join app.employees e on e.id = v.employee_id and e.organization_id = v.organization_id
+    left join app.attendance_evidence ev on ev.attendance_event_id = v.id and ev.organization_id = v.organization_id
+    where v.organization_id = p_org
+      and (not p_only_review or (v.event_status = 'review' and v.effective_status = 'review'))
+    order by v.server_received_at desc limit least(greatest(p_limit,1),200)) s);
+end $$;
+
+create or replace function app.my_attendance(p_org uuid, p_limit integer default 30) returns jsonb
+language plpgsql security definer set search_path = app, pg_temp set row_security = off as $$
+declare v_emp uuid := app.current_employee_id(p_org);
+begin
+  if v_emp is null then raise exception 'EMPLOYEE_NOT_FOUND' using errcode = '42501'; end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object(
+            'id', t.id, 'event_type', t.event_type, 'status', t.effective_status,
+            'reason_codes', t.reason_codes, 'at', t.server_received_at, 'review_reason', t.review_reason,
+            'biometric_verified', coalesce(ev.biometric_verified, false),
+            'face_capture_sha256', ev.face_capture_sha256
+          ) order by t.server_received_at desc), '[]')
+          from (select * from app.attendance_events_effective where employee_id = v_emp and organization_id = p_org
+                order by server_received_at desc limit least(greatest(p_limit,1),100)) t
+          left join app.attendance_evidence ev on ev.attendance_event_id = t.id and ev.organization_id = t.organization_id);
+end $$;
+
+-- Check pending invitations/employee rows for the currently signed-in account's verified email.
+-- Safe summary without granting access to other tenants.
+create or replace function app.pending_invitation_count(p_email text) returns integer
+language sql stable security definer set search_path = app, pg_temp set row_security = off as $$
+  select (
+    (select count(*)::integer from app.member_invitations where email = lower(trim(p_email)) and status = 'pending')
+    + (select count(*)::integer from app.employees where lower(work_email) = lower(trim(p_email)) and auth_user_id is null and employment_status = 'invited')
+  )
+$$;
+
+do $$ declare f text; begin
+  for f in select p.oid::regprocedure::text from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'app' and p.proname in (
+             'create_biometric_challenge','consume_biometric_challenge','register_biometric_credential',
+             'list_my_biometrics','get_biometric_credential_for_auth','record_biometric_verification',
+             'revoke_my_biometric','attach_attendance_evidence','activate_organization',
+             'revoke_invitation','update_employee_status','list_devices','toggle_site_status',
+             'pending_invitation_count'
+           )
+  loop execute format('revoke all on function %s from public', f); end loop;
+end $$;
+
+commit;

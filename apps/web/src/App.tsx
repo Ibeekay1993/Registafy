@@ -1,22 +1,49 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react'
-import { ArrowRight, Building2, CheckCircle2, CircleUserRound, LockKeyhole, ShieldCheck, Users, Workflow, LogOut, LoaderCircle, BriefcaseBusiness } from 'lucide-react'
-import { authClient, authConfigurationReady, registrationAuthClient } from './auth-client'
+import {
+  ArrowRight,
+  Building2,
+  CircleUserRound,
+  Fingerprint,
+  LoaderCircle,
+  LockKeyhole,
+  LogOut,
+  MapPin,
+  ShieldCheck,
+} from 'lucide-react'
+import {
+  authClient,
+  authConfigurationReady,
+  getAccessToken,
+  registerAccount,
+  requestPasswordReset,
+  resendVerificationEmail,
+} from './auth-client'
+import { WorkspaceApp, type Role } from './workspace'
 
 type AuthSession = { user: { id: string; name?: string | null; email?: string | null } }
 type Portal = 'workspace' | 'employee'
-type Membership = { organization_id: string; display_name: string; slug: string; member_role: string; organization_status: string; dashboardPath: string }
-type Page = 'home' | 'workspace-login' | 'workspace-create' | 'workspace-signup' | 'employee-login' | 'dashboard'
-
-const capabilities = [
-  { icon: Users, title: 'People operations', detail: 'Bring teams, roles and workforce records into one organised workspace.' },
-  { icon: Workflow, title: 'Attendance workflows', detail: 'Build a clearer view of time, shifts and operational activity.' },
-  { icon: ShieldCheck, title: 'Accountable access', detail: 'Keep organisation access structured around roles and responsibilities.' },
-]
+type Membership = {
+  organization_id: string
+  display_name: string
+  slug: string
+  member_role: string
+  organization_status: string
+  dashboardPath: string
+}
+type Page =
+  | 'home'
+  | 'workspace-login'
+  | 'workspace-create'
+  | 'workspace-signup'
+  | 'employee-login'
+  | 'employee-signup'
+  | 'dashboard'
 
 function resolvePage(pathname: string, hostname: string): Page {
   const path = pathname.replace(/\/+$/, '') || '/'
   if (path === '/workspace/create') return 'workspace-create'
   if (path === '/workspace/sign-up' || path === '/workspace/signup' || path === '/workspace/register') return 'workspace-signup'
+  if (path === '/employee/sign-up' || path === '/employee/signup' || path === '/sign-up' || path === '/signup') return 'employee-signup'
   if (path === '/workspace' || path === '/workspace/login') return 'workspace-login'
   if (path === '/employee' || path === '/employee/login') return 'employee-login'
   if (path === '/employee/home' || path.startsWith('/app/')) return 'dashboard'
@@ -32,62 +59,226 @@ function navigate(path: string) {
 }
 
 function Brand() {
-  return <a className="entry-brand" href="/" onClick={event => { event.preventDefault(); navigate('/') }} aria-label="Registafy home">
-    <span className="entry-brand-mark">r<span>.</span></span>
-    <span className="entry-brand-word">registafy<small>WORKFORCE MANAGEMENT</small></span>
-  </a>
+  return (
+    <a className="brand" href="/" onClick={e => { e.preventDefault(); navigate('/') }} aria-label="Registafy home">
+      <span className="brand-mark">r<span>.</span></span>
+      <span className="brand-name">Registafy</span>
+    </a>
+  )
 }
 
 function EntryHeader() {
-  return <header className="entry-header">
-    <Brand />
-    <div className="entry-header-right"><span className="entry-secure-label"><LockKeyhole size={14} /> Secure access</span></div>
-  </header>
+  return (
+    <header className="site-header">
+      <Brand />
+      <nav className="header-nav" aria-label="Primary">
+        <a href="/workspace" onClick={e => { e.preventDefault(); navigate('/workspace') }}>Organisation</a>
+        <a href="/employee" onClick={e => { e.preventDefault(); navigate('/employee') }}>Employee</a>
+        <a className="header-cta" href="/workspace/sign-up" onClick={e => { e.preventDefault(); navigate('/workspace/sign-up') }}>Get started</a>
+      </nav>
+    </header>
+  )
 }
 
 function Footer() {
-  return <footer className="entry-footer"><span>© {new Date().getFullYear()} REGISTAFY</span><span>Workforce, in rhythm.</span></footer>
+  return (
+    <footer className="site-footer">
+      <span>Registafy</span>
+      <span>© {new Date().getFullYear()}</span>
+    </footer>
+  )
 }
 
 function HomePage() {
-  return <main className="entry-page">
-    <EntryHeader />
-    <section className="entry-layout portal-layout">
-      <div className="entry-story">
-        <div className="entry-kicker"><span /> WORKFORCE, IN RHYTHM</div>
-        <h1>Bring your people and operations <em>into sync.</em></h1>
-        <p className="entry-intro">A considered workspace for managing teams, attendance and the everyday work that keeps your organisation moving.</p>
-        <div className="entry-capabilities">
-          {capabilities.map(({ icon: Icon, title, detail }) => <div className="entry-capability" key={title}>
-            <span className="entry-capability-icon"><Icon size={18} strokeWidth={1.8} /></span>
-            <span><b>{title}</b><small>{detail}</small></span>
-          </div>)}
+  return (
+    <div className="page">
+      <EntryHeader />
+      <main className="hero">
+        <div className="hero-copy">
+          <h1>Attendance and team operations, verified on the server</h1>
+          <p className="hero-lead">
+            Manage shifts, sites, device check-ins, and biometric verification across every role from one workspace.
+          </p>
+          <div className="hero-actions">
+            <a className="btn-primary" href="/workspace/sign-up" onClick={e => { e.preventDefault(); navigate('/workspace/sign-up') }}>
+              Create organisation <ArrowRight size={16} />
+            </a>
+            <a className="btn-secondary" href="/employee" onClick={e => { e.preventDefault(); navigate('/employee') }}>
+              Employee sign in
+            </a>
+          </div>
+
+          <div className="hero-facts">
+            <div><MapPin size={16} strokeWidth={1.6} /><span>Site geofence checks</span></div>
+            <div><Fingerprint size={16} strokeWidth={1.6} /><span>Fingerprint and Face ID</span></div>
+            <div><ShieldCheck size={16} strokeWidth={1.6} /><span>Append-only audit log</span></div>
+          </div>
         </div>
-        <div className="entry-trust-note"><ShieldCheck size={16} /><span>Designed for clear accountability across every team.</span></div>
-      </div>
-      <section className="access-panel portal-panel" aria-labelledby="portal-title">
-        <span className="access-eyebrow">CHOOSE YOUR ACCESS</span>
-        <h2 id="portal-title">Where would you like to go?</h2>
-        <p className="access-description">Use the portal that matches your work in the organisation.</p>
-        <a className="portal-choice" href="/workspace" onClick={event => { event.preventDefault(); navigate('/workspace') }}>
-          <span className="portal-choice-icon"><Building2 size={21} /></span>
-          <span><b>Organisation workspace</b><small>For owners, administrators, HR, supervisors and auditors.</small></span>
-          <ArrowRight size={18} />
-        </a>
-        <a className="portal-choice" href="/employee" onClick={event => { event.preventDefault(); navigate('/employee') }}>
-          <span className="portal-choice-icon"><CircleUserRound size={21} /></span>
-          <span><b>Employee portal</b><small>For employees accessing attendance and personal work information.</small></span>
-          <ArrowRight size={18} />
-        </a>
-        <div className="portal-create">
-          <span>Representing an organisation?</span>
-          <a href="/workspace/sign-up" onClick={event => { event.preventDefault(); navigate('/workspace/sign-up') }}>Register your organisation <ArrowRight size={14} /></a>
-        </div>
-        <div className="access-footer"><span><LockKeyhole size={13} /> One secure identity system</span><span>REGISTAFY</span></div>
-      </section>
-    </section>
-    <Footer />
-  </main>
+
+        <section className="portal-card" aria-label="Portal access">
+          <a className="portal-row" href="/workspace" onClick={e => { e.preventDefault(); navigate('/workspace') }}>
+            <span className="portal-row-icon"><Building2 size={18} strokeWidth={1.6} /></span>
+            <span className="portal-row-text">
+              <b>Organisation workspace</b>
+              <small>Owners, admins, HR, supervisors, auditors</small>
+            </span>
+            <ArrowRight size={16} />
+          </a>
+
+          <a className="portal-row" href="/employee" onClick={e => { e.preventDefault(); navigate('/employee') }}>
+            <span className="portal-row-icon"><CircleUserRound size={18} strokeWidth={1.6} /></span>
+            <span className="portal-row-text">
+              <b>Employee portal</b>
+              <small>Clock in, shifts, attendance history</small>
+            </span>
+            <ArrowRight size={16} />
+          </a>
+
+          <div className="portal-card-foot">
+            <span>New employee?</span>
+            <a href="/employee/sign-up" onClick={e => { e.preventDefault(); navigate('/employee/sign-up') }}>Create account</a>
+          </div>
+        </section>
+      </main>
+      <Footer />
+    </div>
+  )
+}
+
+function SignUpPage({ mode }: { mode: 'organisation' | 'employee' }) {
+  const isOrg = mode === 'organisation'
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [resending, setResending] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const [complete, setComplete] = useState(false)
+
+  const callbackPath = isOrg ? '/workspace/create' : '/employee'
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError(''); setMessage('')
+    if (!authConfigurationReady) {
+      setError('Account registration is not configured for this deployment.')
+      return
+    }
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters.')
+      return
+    }
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.')
+      return
+    }
+    setSubmitting(true)
+    try {
+      const res = await registerAccount({
+        name,
+        email,
+        password,
+        callbackURL: `${window.location.origin}${callbackPath}`,
+      })
+      if (!res.ok) {
+        setError(res.error)
+        return
+      }
+      setPassword('')
+      setConfirmPassword('')
+      if (res.hasSession) {
+        navigate(callbackPath)
+        return
+      }
+      setComplete(true)
+      setMessage(`Check ${email.trim().toLowerCase()} for a verification link, then sign in.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message.slice(0, 200) : 'Unexpected registration error.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleResend = async () => {
+    setResending(true); setError('')
+    try {
+      const res = await resendVerificationEmail(email, `${window.location.origin}${callbackPath}`)
+      if (!res.ok) setError(res.error)
+      else setMessage(`Verification email resent to ${email.trim().toLowerCase()}.`)
+    } finally {
+      setResending(false)
+    }
+  }
+
+  return (
+    <div className="page">
+      <EntryHeader />
+      <main className="auth-wrap">
+        <section className="auth-card" aria-labelledby="signup-title">
+          <div className="auth-card-head">
+            <span className="portal-row-icon">{isOrg ? <Building2 size={18} strokeWidth={1.6} /> : <CircleUserRound size={18} strokeWidth={1.6} />}</span>
+            <h1 id="signup-title">{isOrg ? 'Register organisation' : 'Create employee account'}</h1>
+            <p className="muted">
+              {isOrg ? 'Create an owner account, then set up your workspace' : 'Use the work email invited by your organisation'}
+            </p>
+          </div>
+
+          {complete ? (
+            <div className="auth-state-box">
+              <div className="status-row"><span className="dot dot-ok" /><b>Verification sent</b></div>
+              <p>{message}</p>
+              <div className="auth-btn-stack">
+                <button className="btn-primary full" type="button" onClick={() => navigate(isOrg ? '/workspace' : '/employee')}>
+                  Continue to sign in <ArrowRight size={16} />
+                </button>
+                <button className="btn-secondary full" type="button" disabled={resending} onClick={() => void handleResend()}>
+                  {resending ? <LoaderCircle size={15} className="spin" /> : null} Resend email
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form className="form" onSubmit={e => void submit(e)}>
+              <label className="field">
+                <span>Full name</span>
+                <input autoComplete="name" required minLength={2} maxLength={120} value={name} onChange={e => setName(e.target.value)} placeholder="Ada Okafor" />
+              </label>
+              <label className="field">
+                <span>Work email</span>
+                <input type="email" autoComplete="email" required maxLength={254} value={email} onChange={e => setEmail(e.target.value)} placeholder="you@company.com" />
+              </label>
+              <label className="field">
+                <span>Password</span>
+                <input type="password" autoComplete="new-password" required minLength={8} value={password} onChange={e => setPassword(e.target.value)} placeholder="At least 8 characters" />
+              </label>
+              <label className="field">
+                <span>Confirm password</span>
+                <input type="password" autoComplete="new-password" required minLength={8} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} placeholder="Repeat password" />
+              </label>
+              <button className="btn-primary full" type="submit" disabled={submitting}>
+                {submitting ? <><LoaderCircle size={16} className="spin" /> Creating account</> : isOrg ? 'Create owner account' : 'Create account'}
+              </button>
+            </form>
+          )}
+
+          {error && <p className="notice notice-err" role="alert">{error}</p>}
+
+          <div className="auth-links">
+            <a href={isOrg ? '/workspace' : '/employee'} onClick={e => { e.preventDefault(); navigate(isOrg ? '/workspace' : '/employee') }}>
+              Already have an account? Sign in
+            </a>
+            {isOrg ? (
+              <a href="/employee/sign-up" onClick={e => { e.preventDefault(); navigate('/employee/sign-up') }}>Joining as employee?</a>
+            ) : (
+              <a href="/workspace/sign-up" onClick={e => { e.preventDefault(); navigate('/workspace/sign-up') }}>Setting up an organisation?</a>
+            )}
+          </div>
+        </section>
+      </main>
+      <Footer />
+    </div>
+  )
 }
 
 function WorkspaceCreatePage() {
@@ -98,18 +289,20 @@ function WorkspaceCreatePage() {
   const [slug, setSlug] = useState('')
   const [timezone, setTimezone] = useState('Africa/Lagos')
   const [submitting, setSubmitting] = useState(false)
-  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
   const [created, setCreated] = useState(false)
 
   useEffect(() => {
     let active = true
     const check = async () => {
       try {
-        if (!authClient) return
-        const result = await authClient.getSession()
-        if (active) setSignedIn(Boolean(result.data?.session?.access_token))
-      } catch { if (active) setSignedIn(false) }
-      finally { if (active) setChecking(false) }
+        const token = await getAccessToken()
+        if (active) setSignedIn(Boolean(token))
+      } catch {
+        if (active) setSignedIn(false)
+      } finally {
+        if (active) setChecking(false)
+      }
     }
     void check()
     return () => { active = false }
@@ -117,158 +310,110 @@ function WorkspaceCreatePage() {
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    setMessage('')
-    if (!authClient) { setMessage('Secure sign-in is not configured.'); return }
+    setError('')
+    const token = await getAccessToken()
+    if (!token) {
+      setSignedIn(false)
+      setError('Sign in before creating a workspace.')
+      return
+    }
     setSubmitting(true)
     try {
-      const result = await authClient.getSession()
-      const token = result.data?.session?.access_token
-      if (!token) { setSignedIn(false); setMessage('Sign in before creating an organisation workspace.'); return }
       const response = await fetch('/api/portal-access', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         credentials: 'omit',
         body: JSON.stringify({ legalName, displayName, slug, timezone }),
       })
-      const payload = await response.json() as { ok?: boolean; error?: string; organizationId?: string }
+      const payload = await response.json().catch(() => ({})) as { ok?: boolean; error?: string; organizationId?: string }
       if (!response.ok || !payload.ok || !payload.organizationId) {
-        setMessage(payload.error || 'Workspace creation is not available yet. Please try again later.')
+        setError(payload.error || 'Could not create workspace.')
         return
       }
       setCreated(true)
       navigate(`/app/owner?organizationId=${encodeURIComponent(payload.organizationId)}`)
-    } catch { setMessage('We could not complete workspace creation. Please try again.') }
-    finally { setSubmitting(false) }
-  }
-
-  const updateDisplayName = (value: string) => {
-    setDisplayName(value)
-    if (!slug || slug === displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')) {
-      setSlug(value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48))
-    }
-  }
-
-  return <main className="entry-page">
-    <EntryHeader />
-    <section className="single-panel-wrap">
-      <section className="access-panel onboarding-panel">
-        <div className="access-panel-top"><div className="access-icon"><Building2 size={22} /></div><span className="access-eyebrow">ORGANISATION ONBOARDING</span></div>
-        <div className="entry-kicker"><span /> START WITH YOUR ORGANISATION</div>
-        <h1 className="onboarding-title">Create your REGISTAFY workspace.</h1>
-        <p className="access-description">Set up a private organisation space for your people, locations, schedules and attendance operations.</p>
-        <div className="access-divider" />
-        {checking ? <div className="auth-loading"><LoaderCircle size={18} className="spin"/> Checking your account…</div> : !signedIn ? <>
-          <div className="provisioning-state"><span className="access-state-indicator"/><div><b>Sign in to continue</b><p>Workspace creation is tied to a verified Neon account. Your account will become the first owner only after the server confirms the request.</p></div></div>
-          <a className="auth-submit auth-submit-link" href="/workspace" onClick={event => { event.preventDefault(); navigate('/workspace') }}>Sign in to create a workspace <ArrowRight size={15}/></a>
-          <a className="text-link" href="/workspace/sign-up" onClick={event => { event.preventDefault(); navigate('/workspace/sign-up') }}>New organisation? Register an owner account</a>
-        </> : <form className="auth-form workspace-form" onSubmit={submit}>
-          <label htmlFor="legal-name">Registered organisation name</label>
-          <input id="legal-name" required minLength={2} maxLength={200} value={legalName} onChange={event => setLegalName(event.target.value)} placeholder="Your organisation's legal name"/>
-          <label htmlFor="display-name">Workspace display name</label>
-          <input id="display-name" required minLength={2} maxLength={120} value={displayName} onChange={event => updateDisplayName(event.target.value)} placeholder="How your team knows the organisation"/>
-          <label htmlFor="workspace-slug">Workspace address</label>
-          <div className="slug-input-wrap"><input id="workspace-slug" required minLength={3} maxLength={48} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value={slug} onChange={event => setSlug(event.target.value.toLowerCase())}/><span>.registafy</span></div>
-          <label htmlFor="workspace-timezone">Organisation timezone</label>
-          <select id="workspace-timezone" value={timezone} onChange={event => setTimezone(event.target.value)}><option value="Africa/Lagos">Africa/Lagos (WAT)</option><option value="Etc/UTC">UTC</option><option value="Europe/London">Europe/London</option><option value="America/New_York">America/New_York</option></select>
-          <div className="access-guidance"><ShieldCheck size={16}/><span>The server verifies your account and assigns the initial owner membership. Workspace addresses must be unique.</span></div>
-          <button className="auth-submit" type="submit" disabled={submitting || created}>{submitting ? <><LoaderCircle size={16} className="spin"/> Creating workspace…</> : 'Create workspace securely'}</button>
-        </form>}
-        {message && <p className="auth-message" role="status">{message}</p>}
-        <a className="text-link" href="/workspace" onClick={event => { event.preventDefault(); navigate('/workspace') }}>Already have a workspace? Sign in</a>
-        <div className="access-footer"><span><LockKeyhole size={13}/> Private organisation setup</span><span>REGISTAFY</span></div>
-      </section>
-    </section>
-    <Footer />
-  </main>
-}
-
-
-function WorkspaceSignUpPage() {
-  const [name, setName] = useState('')
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [confirmPassword, setConfirmPassword] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [message, setMessage] = useState('')
-  const [complete, setComplete] = useState(false)
-
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    setMessage('')
-    if (!registrationAuthClient || !authConfigurationReady) {
-      setMessage('Secure account registration is not configured for this deployment.')
-      return
-    }
-    if (password.length < 8) {
-      setMessage('Use a password with at least 8 characters.')
-      return
-    }
-    if (password !== confirmPassword) {
-      setMessage('The passwords do not match.')
-      return
-    }
-    setSubmitting(true)
-    try {
-      const result = await registrationAuthClient.signUp.email({
-        email: email.trim().toLowerCase(),
-        password,
-        name: name.trim(),
-      })
-      if (result.error) {
-        const detail = result.error.message || 'We could not create your account.'
-        setMessage(/already exists|already registered|user already/i.test(detail)
-          ? 'An account may already exist for this email. Try signing in instead, or use the password reset option.'
-          : detail)
-        return
-      }
-      setComplete(true)
-      setPassword('')
-      setConfirmPassword('')
-      const sessionResult = await authClient?.getSession()
-      if (sessionResult?.data?.session?.access_token) {
-        navigate('/workspace/create')
-        return
-      }
-      setMessage('Your account was created. If email verification is enabled, open the verification email first. Then sign in to create your organisation workspace.')
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : 'Unexpected registration error.'
-      setMessage(detail.slice(0, 240))
+    } catch {
+      setError('Network error while creating workspace.')
     } finally {
       setSubmitting(false)
     }
   }
 
-  return <main className="entry-page">
-    <EntryHeader />
-    <section className="single-panel-wrap">
-      <section className="access-panel login-panel" aria-labelledby="signup-title">
-        <div className="access-panel-top">
-          <div className="access-icon"><Building2 size={22}/></div>
-          <span className="access-eyebrow">ORGANISATION REGISTRATION</span>
-        </div>
-        <h1 className="onboarding-title" id="signup-title">Create your organisation account.</h1>
-        <p className="access-description">Register as the organisation owner. You will create your organisation workspace after your email identity is verified.</p>
-        <div className="access-divider"/>
-        {complete ? <div className="provisioning-state"><span className="access-state-indicator"/><div><b>Account registration submitted</b><p>{message || 'Continue to your organisation workspace setup.'}</p></div></div> : <form className="auth-form" onSubmit={submit}>
-          <label htmlFor="signup-name">Your full name</label>
-          <input id="signup-name" autoComplete="name" required minLength={2} maxLength={120} value={name} onChange={event => setName(event.target.value)} placeholder="Full name"/>
-          <label htmlFor="signup-email">Work email</label>
-          <input id="signup-email" type="email" autoComplete="email" required maxLength={254} value={email} onChange={event => setEmail(event.target.value)} placeholder="you@organisation.com"/>
-          <label htmlFor="signup-password">Password</label>
-          <input id="signup-password" type="password" autoComplete="new-password" required minLength={8} value={password} onChange={event => setPassword(event.target.value)} placeholder="At least 8 characters"/>
-          <label htmlFor="signup-confirm">Confirm password</label>
-          <input id="signup-confirm" type="password" autoComplete="new-password" required minLength={8} value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} placeholder="Enter password again"/>
-          <div className="access-guidance"><ShieldCheck size={16}/><span>Creating an account does not grant access to an organisation. The first owner role is assigned only when the server successfully provisions your workspace.</span></div>
-          <button className="auth-submit" type="submit" disabled={submitting}>{submitting ? <><LoaderCircle size={16} className="spin"/> Creating account…</> : 'Create organisation account'}</button>
-        </form>}
-        {message && !complete && <p className="auth-message" role="status">{message}</p>}
-        {complete && <button className="auth-submit" type="button" onClick={() => navigate('/workspace')}>Continue to sign in <ArrowRight size={15}/></button>}
-        <a className="text-link" href="/workspace" onClick={event => { event.preventDefault(); navigate('/workspace') }}>Already registered? Sign in</a>
-        <div className="access-footer"><span><LockKeyhole size={13}/> Secure owner registration</span><span>REGISTAFY</span></div>
-      </section>
-    </section>
-    <Footer/>
-  </main>
+  const updateDisplayName = (value: string) => {
+    setDisplayName(value)
+    const prevAuto = displayName.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48)
+    if (!slug || slug === prevAuto) {
+      setSlug(value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48))
+    }
+  }
+
+  return (
+    <div className="page">
+      <EntryHeader />
+      <main className="auth-wrap">
+        <section className="auth-card">
+          <div className="auth-card-head">
+            <span className="portal-row-icon"><Building2 size={18} strokeWidth={1.6} /></span>
+            <h1>New workspace</h1>
+            <p className="muted">You will be assigned as owner</p>
+          </div>
+
+          {checking ? (
+            <div className="loading-row"><LoaderCircle size={16} className="spin" /> Checking session</div>
+          ) : !signedIn ? (
+            <div className="auth-state-box">
+              <p>Sign in with a verified email to create your organisation workspace.</p>
+              <div className="auth-btn-stack">
+                <a className="btn-primary full" href="/workspace" onClick={e => { e.preventDefault(); navigate('/workspace') }}>
+                  Sign in <ArrowRight size={16} />
+                </a>
+                <a className="btn-secondary full" href="/workspace/sign-up" onClick={e => { e.preventDefault(); navigate('/workspace/sign-up') }}>
+                  Create owner account
+                </a>
+              </div>
+            </div>
+          ) : (
+            <form className="form" onSubmit={e => void submit(e)}>
+              <label className="field">
+                <span>Legal name</span>
+                <input required minLength={2} maxLength={200} value={legalName} onChange={e => setLegalName(e.target.value)} placeholder="Acme Operations Ltd" />
+              </label>
+              <label className="field">
+                <span>Display name</span>
+                <input required minLength={2} maxLength={120} value={displayName} onChange={e => updateDisplayName(e.target.value)} placeholder="Acme" />
+              </label>
+              <label className="field">
+                <span>Workspace address</span>
+                <div className="slug-input">
+                  <input required minLength={3} maxLength={48} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value={slug} onChange={e => setSlug(e.target.value.toLowerCase())} placeholder="acme" />
+                  <span>.registafy</span>
+                </div>
+              </label>
+              <label className="field">
+                <span>Timezone</span>
+                <select value={timezone} onChange={e => setTimezone(e.target.value)}>
+                  <option value="Africa/Lagos">Africa/Lagos (WAT)</option>
+                  <option value="Etc/UTC">UTC</option>
+                  <option value="Europe/London">Europe/London</option>
+                  <option value="America/New_York">America/New_York</option>
+                </select>
+              </label>
+              <button className="btn-primary full" type="submit" disabled={submitting || created}>
+                {submitting ? <><LoaderCircle size={16} className="spin" /> Creating</> : 'Create workspace'}
+              </button>
+            </form>
+          )}
+
+          {error && <p className="notice notice-err" role="alert">{error}</p>}
+
+          <div className="auth-links">
+            <a href="/workspace" onClick={e => { e.preventDefault(); navigate('/workspace') }}>Back to sign in</a>
+          </div>
+        </section>
+      </main>
+      <Footer />
+    </div>
+  )
 }
 
 function LoginPage({ portal }: { portal: Portal }) {
@@ -276,34 +421,59 @@ function LoginPage({ portal }: { portal: Portal }) {
   const [session, setSession] = useState<AuthSession | null>(null)
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
+  const [resetMode, setResetMode] = useState(false)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [message, setMessage] = useState('')
+  const [notice, setNotice] = useState('')
+  const [error, setError] = useState('')
   const [serverVerified, setServerVerified] = useState(false)
+  const [emailVerified, setEmailVerified] = useState(true)
+  const [pendingInvites, setPendingInvites] = useState(0)
   const [memberships, setMemberships] = useState<Membership[]>([])
   const [membershipLoading, setMembershipLoading] = useState(false)
+  const [accessError, setAccessError] = useState('')
 
   const verifyServerIdentity = async (token: string, expectedSubject: string) => {
-    if (!authClient || !token) return false
-    const response = await fetch('/api/auth/session', { method: 'GET', headers: { Authorization: `Bearer ${token}` }, credentials: 'omit', cache: 'no-store' })
+    const response = await fetch('/api/auth/session', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      credentials: 'omit',
+      cache: 'no-store',
+    })
     if (!response.ok) return false
-    const result: unknown = await response.json()
-    return typeof result === 'object' && result !== null && 'authenticated' in result && result.authenticated === true && 'subject' in result && result.subject === expectedSubject
+    const result = await response.json().catch(() => null) as { authenticated?: boolean; subject?: string } | null
+    return result?.authenticated === true && result.subject === expectedSubject
   }
 
   const loadMemberships = async (token: string) => {
-    setMembershipLoading(true)
+    setMembershipLoading(true); setAccessError('')
     try {
       const response = await fetch(`/api/portal-access?portal=${portal}`, {
         headers: { Authorization: `Bearer ${token}` },
         credentials: 'omit',
         cache: 'no-store',
       })
-      if (!response.ok) { setMemberships([]); return }
-      const result = await response.json() as { memberships?: Membership[] }
+      const result = await response.json().catch(() => ({})) as {
+        ok?: boolean
+        error?: string
+        emailVerified?: boolean
+        pendingUnverifiedInvitations?: number
+        memberships?: Membership[]
+      }
+      if (!response.ok) {
+        setMemberships([])
+        setAccessError(result.error || 'Could not load organisation access.')
+        return
+      }
+      setEmailVerified(result.emailVerified !== false)
+      setPendingInvites(Number(result.pendingUnverifiedInvitations ?? 0))
       setMemberships(Array.isArray(result.memberships) ? result.memberships : [])
-    } catch { setMemberships([]) }
-    finally { setMembershipLoading(false) }
+    } catch {
+      setMemberships([])
+      setAccessError('Could not reach workspace access service.')
+    } finally {
+      setMembershipLoading(false)
+    }
   }
 
   useEffect(() => {
@@ -318,104 +488,213 @@ function LoginPage({ portal }: { portal: Portal }) {
         const token = result.data?.session?.access_token
         if (next && token) {
           const verified = await verifyServerIdentity(token, next.user.id)
+          if (!active) return
           setServerVerified(verified)
           if (verified) await loadMemberships(token)
         }
       } catch {
-        if (active) setMessage('We could not check your sign-in session. Please try again.')
-      } finally { if (active) setLoading(false) }
+        if (active) setError('Could not check session.')
+      } finally {
+        if (active) setLoading(false)
+      }
     }
     void loadSession()
     return () => { active = false }
-  }, [])
+  }, [portal])
 
   const handleSignIn = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!authClient) return
-    setSubmitting(true); setMessage('')
+    setSubmitting(true); setError(''); setNotice('')
     try {
-      const result = await authClient.signInWithPassword({ email: email.trim(), password })
-      if (result.error) setMessage(result.error.message || 'Sign-in was unsuccessful. Check your details and try again.')
-      else {
-        const [current, userResult] = await Promise.all([authClient.getSession(), authClient.getUser()])
-        const next = userResult.data?.user ? { user: userResult.data.user } as AuthSession : null
-        setSession(next)
-        const token = current.data?.session?.access_token
-        const verified = next && token ? await verifyServerIdentity(token, next.user.id) : false
-        setServerVerified(verified)
-        if (verified && token) await loadMemberships(token)
-        else setMemberships([])
-        setPassword('')
+      if (resetMode) {
+        const res = await requestPasswordReset(email, `${window.location.origin}/${isEmployee ? 'employee' : 'workspace'}`)
+        if (!res.ok) setError(res.error)
+        else { setNotice(`If ${email.trim()} exists, a reset link was sent.`); setResetMode(false) }
+        return
       }
-    } catch { setMessage('We could not complete sign-in. Please try again.') }
-    finally { setSubmitting(false) }
+      const result = await authClient.signInWithPassword({ email: email.trim().toLowerCase(), password })
+      if (result.error) {
+        setError(result.error.message || 'Invalid email or password.')
+        return
+      }
+      const [current, userResult] = await Promise.all([authClient.getSession(), authClient.getUser()])
+      const next = userResult.data?.user ? { user: userResult.data.user } as AuthSession : null
+      setSession(next)
+      const token = current.data?.session?.access_token
+      const verified = next && token ? await verifyServerIdentity(token, next.user.id) : false
+      setServerVerified(verified)
+      if (verified && token) await loadMemberships(token)
+      else setMemberships([])
+      setPassword('')
+    } catch {
+      setError('Could not complete sign-in.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleResend = async () => {
+    const target = session?.user.email || email
+    if (!target) return
+    setSubmitting(true); setError('')
+    try {
+      const res = await resendVerificationEmail(target, `${window.location.origin}/${isEmployee ? 'employee' : 'workspace'}`)
+      if (!res.ok) setError(res.error)
+      else setNotice(`Verification email sent to ${target}.`)
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   const handleSignOut = async () => {
     if (!authClient) return
     setSubmitting(true)
-    try { await authClient.signOut(); setSession(null); setServerVerified(false); setMemberships([]); setMessage('You have been signed out.') }
-    catch { setMessage('Sign-out could not be completed. Please try again.') }
-    finally { setSubmitting(false) }
+    try {
+      await authClient.signOut()
+      setSession(null)
+      setServerVerified(false)
+      setMemberships([])
+      setAccessError('')
+    } finally {
+      setSubmitting(false)
+    }
   }
 
-  return <main className="entry-page">
-    <EntryHeader />
-    <section className="single-panel-wrap">
-      <section className="access-panel login-panel" aria-labelledby="access-title">
-        <div className="access-panel-top">
-          <div className="access-icon">{isEmployee ? <CircleUserRound size={22} /> : <BriefcaseBusiness size={22} />}</div>
-          <span className="access-eyebrow">{isEmployee ? 'EMPLOYEE PORTAL' : 'ORGANISATION WORKSPACE'}</span>
-        </div>
-        {loading ? <div className="auth-loading"><LoaderCircle size={20} className="spin" /> Checking your secure session…</div> : session ? <>
-          <h2 id="access-title">Identity recognised</h2>
-          <p className="access-description">Signed in as {session.user.email || session.user.name || 'your account'}.</p>
-          <div className="access-divider" />
-          <div className="provisioning-state"><span className="access-state-indicator" /><div>
-            <b>{serverVerified ? 'Identity verified by REGISTAFY' : 'Server verification is incomplete'}</b>
-            <p>{serverVerified ? `Your identity is verified. ${isEmployee ? 'Employee membership' : 'Organisation membership and role'} must still be checked before a dashboard can be opened.` : 'Your session is not authorised for portal access until server verification succeeds.'}</p>
-          </div></div>
-          <div className="access-guidance"><CheckCircle2 size={16} /><span>Signing in does not assign a role. REGISTAFY confirms active organisation membership before offering dashboard access.</span></div>
-          {serverVerified && <div className="membership-list">
-            <b className="membership-heading">{membershipLoading ? 'Checking your access…' : memberships.length ? 'Your authorised access' : 'No active portal membership found'}</b>
-            {memberships.map(item => <div className="membership-item" key={item.organization_id}>
-              <span><b>{item.display_name}</b><small>{item.member_role.replace('_', ' ')} · {item.organization_status}</small></span>
-              <a href={`${item.dashboardPath}?organizationId=${encodeURIComponent(item.organization_id)}`}>{item.member_role === 'employee' ? 'Employee access' : 'Open workspace'} <ArrowRight size={14} /></a>
-            </div>)}
-            {!membershipLoading && memberships.length === 0 && <p className="membership-empty">{isEmployee ? 'Ask your organisation administrator to activate your employee account.' : 'You do not yet have an active organisation membership. If you are setting up an organisation, start workspace creation.'}</p>}
-            {!isEmployee && !membershipLoading && <a className="text-link" href="/workspace/create" onClick={event => { event.preventDefault(); navigate('/workspace/create') }}>Create a workspace</a>}
-          </div>}
-          <button className="auth-submit auth-secondary" type="button" onClick={handleSignOut} disabled={submitting}><LogOut size={16} /> {submitting ? 'Please wait…' : 'Sign out'}</button>
-        </> : <>
-          <h2 id="access-title">{isEmployee ? 'Your workday, in one place.' : 'Welcome to your workspace.'}</h2>
-          <p className="access-description">{isEmployee ? 'Sign in with the account activated by your organisation.' : 'Sign in with the account provided to you by your organisation.'}</p>
-          <div className="access-divider" />
-          {!authConfigurationReady ? <div className="auth-notice">Secure sign-in is not configured for this deployment. Please contact your REGISTAFY administrator.</div> : <form className="auth-form" onSubmit={handleSignIn}>
-            <label htmlFor="email">Work email</label>
-            <input id="email" type="email" autoComplete="username" required value={email} onChange={event => setEmail(event.target.value)} placeholder="you@organisation.com" />
-            <label htmlFor="password">Password</label>
-            <input id="password" type="password" autoComplete="current-password" required value={password} onChange={event => setPassword(event.target.value)} placeholder="Enter your password" />
-            <button className="auth-submit" type="submit" disabled={submitting}>{submitting ? <><LoaderCircle size={16} className="spin" /> Signing in…</> : 'Sign in securely'}</button>
-          </form>}
-          {!isEmployee && <a className="text-link" href="/workspace/sign-up" onClick={event => { event.preventDefault(); navigate('/workspace/sign-up') }}>New organisation? Create an owner account</a>}
-          {message && <p className="auth-message" role="status">{message}</p>}
-          <div className="access-guidance"><ShieldCheck size={16} /><span>{isEmployee ? 'Only an active employee membership can open the employee portal.' : 'Only an authorised organisation membership can open workspace tools.'} Your role is confirmed by REGISTAFY, not selected here.</span></div>
-        </>}
-        <div className="access-footer"><span><LockKeyhole size={13} /> Secure {isEmployee ? 'employee' : 'organisation'} access</span><a href={isEmployee ? '/workspace' : '/employee'} onClick={event => { event.preventDefault(); navigate(isEmployee ? '/workspace' : '/employee') }}>{isEmployee ? 'Organisation sign in' : 'Employee sign in'}</a></div>
-      </section>
-    </section>
-    <Footer />
-  </main>
-}
+  return (
+    <div className="page">
+      <EntryHeader />
+      <main className="auth-wrap">
+        <section className="auth-card" aria-labelledby="login-title">
+          <div className="auth-card-head">
+            <span className="portal-row-icon">{isEmployee ? <CircleUserRound size={18} strokeWidth={1.6} /> : <Building2 size={18} strokeWidth={1.6} />}</span>
+            <h1 id="login-title">{session ? 'Select workspace' : isEmployee ? 'Employee sign in' : 'Organisation sign in'}</h1>
+            <p className="muted">
+              {session ? session.user.email || 'Signed in' : isEmployee ? 'Access shifts and attendance' : 'Manage staff, sites, and attendance'}
+            </p>
+          </div>
 
+          {loading ? (
+            <div className="loading-row"><LoaderCircle size={16} className="spin" /> Checking session</div>
+          ) : session ? (
+            <div className="session-body">
+              <div className="status-row">
+                <span className={`dot ${serverVerified ? 'dot-ok' : 'dot-warn'}`} />
+                <span>{serverVerified ? 'Session verified' : 'Server verification unavailable'}</span>
+              </div>
+
+              {accessError && <p className="notice notice-warn">{accessError}</p>}
+
+              {serverVerified && !emailVerified && (
+                <div className="notice notice-warn">
+                  <span>Email not verified yet{pendingInvites > 0 ? ` — ${pendingInvites} pending invitation(s)` : ''}.</span>
+                  <button type="button" className="inline-link" disabled={submitting} onClick={() => void handleResend()}>Resend link</button>
+                </div>
+              )}
+
+              {serverVerified && (
+                <div className="membership-box">
+                  {membershipLoading ? (
+                    <div className="loading-row"><LoaderCircle size={15} className="spin" /> Loading access</div>
+                  ) : memberships.length > 0 ? (
+                    memberships.map(item => (
+                      <a
+                        className="membership-row"
+                        key={item.organization_id}
+                        href={`${item.dashboardPath}?organizationId=${encodeURIComponent(item.organization_id)}`}
+                        onClick={e => { e.preventDefault(); navigate(`${item.dashboardPath}?organizationId=${encodeURIComponent(item.organization_id)}`) }}
+                      >
+                        <span>
+                          <b>{item.display_name}</b>
+                          <small>{item.member_role.replace(/_/g, ' ')} · {item.organization_status}</small>
+                        </span>
+                        <ArrowRight size={15} />
+                      </a>
+                    ))
+                  ) : (
+                    <p className="muted">
+                      {isEmployee
+                        ? 'No active employee record found for this email. Ask your HR admin to add you.'
+                        : 'No workspace membership found yet.'}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="auth-btn-stack">
+                {!isEmployee && serverVerified && (
+                  <button className="btn-primary full" type="button" onClick={() => navigate('/workspace/create')}>
+                    Create workspace <ArrowRight size={15} />
+                  </button>
+                )}
+                <button className="btn-secondary full" type="button" onClick={() => void handleSignOut()} disabled={submitting}>
+                  <LogOut size={15} /> Sign out
+                </button>
+              </div>
+            </div>
+          ) : !authConfigurationReady ? (
+            <p className="notice notice-warn">Authentication is not configured for this deployment.</p>
+          ) : (
+            <form className="form" onSubmit={e => void handleSignIn(e)}>
+              <label className="field">
+                <span>Work email</span>
+                <input type="email" autoComplete="username" required value={email} onChange={e => setEmail(e.target.value)} placeholder="you@company.com" />
+              </label>
+              {!resetMode && (
+                <label className="field">
+                  <span className="field-row">
+                    <span>Password</span>
+                    <button type="button" className="inline-link" onClick={() => { setResetMode(true); setError(''); setNotice('') }}>Forgot?</button>
+                  </span>
+                  <input type="password" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)} placeholder="Enter password" />
+                </label>
+              )}
+              <button className="btn-primary full" type="submit" disabled={submitting}>
+                {submitting ? <LoaderCircle size={16} className="spin" /> : null}
+                {resetMode ? 'Send reset link' : 'Sign in'}
+              </button>
+              {resetMode && (
+                <button className="btn-secondary full" type="button" onClick={() => setResetMode(false)}>Back to sign in</button>
+              )}
+            </form>
+          )}
+
+          {notice && <p className="notice notice-ok" role="status">{notice}</p>}
+          {error && <p className="notice notice-err" role="alert">{error}</p>}
+
+          {!session && (
+            <div className="auth-links">
+              <a
+                href={isEmployee ? '/employee/sign-up' : '/workspace/sign-up'}
+                onClick={e => { e.preventDefault(); navigate(isEmployee ? '/employee/sign-up' : '/workspace/sign-up') }}
+              >
+                {isEmployee ? 'Create employee account' : 'Register organisation'}
+              </a>
+              <a
+                href={isEmployee ? '/workspace' : '/employee'}
+                onClick={e => { e.preventDefault(); navigate(isEmployee ? '/workspace' : '/employee') }}
+              >
+                {isEmployee ? 'Organisation sign in' : 'Employee sign in'}
+              </a>
+            </div>
+          )}
+
+          <div className="card-secure-note"><LockKeyhole size={12} /> <span>Server-verified identity</span></div>
+        </section>
+      </main>
+      <Footer />
+    </div>
+  )
+}
 
 function DashboardPage() {
   const [status, setStatus] = useState<'checking' | 'allowed' | 'denied'>('checking')
   const [membership, setMembership] = useState<Membership | null>(null)
   const [userEmail, setUserEmail] = useState('')
-  const [message, setMessage] = useState('Verifying your organisation membership and role…')
+  const [token, setToken] = useState('')
+  const [message, setMessage] = useState('Verifying access')
   const [busy, setBusy] = useState(false)
-  const path = window.location.pathname
+  const path = window.location.pathname.replace(/\/+$/, '') || '/'
   const organizationId = new URLSearchParams(window.location.search).get('organizationId') || ''
   const isEmployeeRoute = path === '/employee/home'
 
@@ -423,36 +702,38 @@ function DashboardPage() {
     let active = true
     const verify = async () => {
       if (!authClient || !organizationId) {
-        if (active) { setStatus('denied'); setMessage('A valid organisation selection is required. Return to your portal and sign in again.') }
+        if (active) { setStatus('denied'); setMessage('Select an organisation to continue.') }
         return
       }
       try {
         const [sessionResult, userResult] = await Promise.all([authClient.getSession(), authClient.getUser()])
-        const token = sessionResult.data?.session?.access_token
+        const accessToken = sessionResult.data?.session?.access_token
         const user = userResult.data?.user
-        if (!token || !user) throw new Error('Sign in required')
-        const identityResponse = await fetch('/api/auth/session', { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' })
-        if (!identityResponse.ok) throw new Error('Your identity could not be verified.')
+        if (!accessToken || !user) throw new Error('Sign in required.')
+        const identityResponse = await fetch('/api/auth/session', { headers: { Authorization: `Bearer ${accessToken}` }, cache: 'no-store' })
+        if (!identityResponse.ok) throw new Error('Identity could not be verified.')
         const identity = await identityResponse.json() as { authenticated?: boolean; subject?: string }
-        if (identity.authenticated !== true || identity.subject !== user.id) throw new Error('Your identity could not be verified.')
+        if (identity.authenticated !== true || identity.subject !== user.id) throw new Error('Identity mismatch.')
         const portal = isEmployeeRoute ? 'employee' : 'workspace'
         const accessResponse = await fetch(`/api/portal-access?portal=${portal}&organizationId=${encodeURIComponent(organizationId)}`, {
-          headers: { Authorization: `Bearer ${token}` }, cache: 'no-store',
+          headers: { Authorization: `Bearer ${accessToken}` }, cache: 'no-store',
         })
-        if (!accessResponse.ok) throw new Error('You do not have an active membership for this organisation.')
+        if (!accessResponse.ok) throw new Error('No active membership for this organisation.')
         const access = await accessResponse.json() as { memberships?: Membership[] }
         const matched = access.memberships?.find(item => item.organization_id === organizationId && item.dashboardPath === path)
-        if (!matched) throw new Error('Your assigned role does not permit access to this dashboard.')
-        if (matched.organization_status === 'suspended' || matched.organization_status === 'closed') throw new Error('This organisation workspace is not currently available.')
-        if (matched.organization_status !== 'active' && matched.member_role !== 'owner') throw new Error('This organisation is not yet active. Contact its owner.')
+        if (!matched) throw new Error('Your role does not permit access to this route.')
+        if (matched.organization_status === 'suspended' || matched.organization_status === 'closed') throw new Error('Workspace unavailable.')
+        if (!['active', 'trial'].includes(matched.organization_status) && matched.member_role !== 'owner') {
+          throw new Error('Workspace is pending activation by the owner.')
+        }
         if (active) {
           setMembership(matched)
+          setToken(accessToken)
           setUserEmail(user.email || '')
           setStatus('allowed')
-          setMessage(matched.organization_status === 'pending' ? 'Your organisation workspace is awaiting activation. Only owner onboarding access is available.' : 'Your membership and role have been verified.')
         }
-      } catch (error) {
-        if (active) { setStatus('denied'); setMessage(error instanceof Error ? error.message : 'Access could not be verified.') }
+      } catch (err) {
+        if (active) { setStatus('denied'); setMessage(err instanceof Error ? err.message : 'Access denied.') }
       }
     }
     void verify()
@@ -466,42 +747,54 @@ function DashboardPage() {
     finally { setBusy(false) }
   }
 
-  return <main className="entry-page">
-    <EntryHeader />
-    <section className="single-panel-wrap">
-      <section className="access-panel login-panel">
-        <div className="access-panel-top"><div className="access-icon">{isEmployeeRoute ? <CircleUserRound size={22}/> : <BriefcaseBusiness size={22}/>}</div><span className="access-eyebrow">REGISTAFY SECURE WORKSPACE</span></div>
-        {status === 'checking' ? <div className="auth-loading"><LoaderCircle size={20} className="spin"/> {message}</div> : status === 'denied' ? <>
-          <h2>Access not authorised</h2>
-          <p className="access-description">{message}</p>
-          <button className="auth-submit" onClick={() => navigate(isEmployeeRoute ? '/employee' : '/workspace')}>Return to sign in</button>
-        </> : <>
-          <h2>{membership?.display_name}</h2>
-          <p className="access-description">Signed in as {userEmail || 'your account'} · {membership?.member_role.replace('_',' ')}</p>
-          <div className="access-divider"/>
-          <div className="provisioning-state"><span className="access-state-indicator"/><div><b>{membership?.organization_status === 'pending' ? 'Workspace pending activation' : 'Role-authorised portal access'}</b><p>{message}</p></div></div>
-          <div className="access-guidance"><ShieldCheck size={16}/><span>Access was checked against your current server-side organisation membership. Changing this URL cannot grant a different role.</span></div>
-          <div className="membership-list"><b className="membership-heading">Your authorised role</b><div className="membership-item"><span><b>{membership?.member_role.replace('_',' ')}</b><small>{membership?.slug}</small></span><span className="membership-state">Verified</span></div></div>
-          <p className="membership-empty">The role-protected portal shell is available. Workforce records, attendance and management actions remain disabled until their individual server APIs and permission tests are completed.</p>
-          <button className="auth-submit auth-secondary" onClick={signOut} disabled={busy}><LogOut size={16}/> {busy ? 'Please wait…' : 'Sign out'}</button>
-        </>}
-        <div className="access-footer"><span><LockKeyhole size={13}/> Protected {isEmployeeRoute ? 'employee' : 'organisation'} route</span><span>REGISTAFY</span></div>
-      </section>
-    </section>
-    <Footer/>
-  </main>
+  if (status === 'allowed' && membership) {
+    return (
+      <WorkspaceApp
+        token={token}
+        organizationId={organizationId}
+        role={membership.member_role as Role}
+        orgName={membership.display_name}
+        email={userEmail}
+        onSignOut={() => void signOut()}
+        busy={busy}
+      />
+    )
+  }
+
+  return (
+    <div className="page">
+      <EntryHeader />
+      <main className="auth-wrap">
+        <section className="auth-card">
+          {status === 'checking' ? (
+            <div className="loading-row"><LoaderCircle size={16} className="spin" /> {message}</div>
+          ) : (
+            <div className="auth-state-box">
+              <h1>Access denied</h1>
+              <p>{message}</p>
+              <button className="btn-primary full" onClick={() => navigate(isEmployeeRoute ? '/employee' : '/workspace')}>
+                Return to sign in
+              </button>
+            </div>
+          )}
+        </section>
+      </main>
+      <Footer />
+    </div>
+  )
 }
 
 export default function App() {
-  const [locationKey, setLocationKey] = useState(() => window.location.pathname + window.location.hostname)
+  const [locationKey, setLocationKey] = useState(() => window.location.pathname + window.location.search + window.location.hostname)
   useEffect(() => {
-    const update = () => setLocationKey(window.location.pathname + window.location.hostname)
+    const update = () => setLocationKey(window.location.pathname + window.location.search + window.location.hostname)
     window.addEventListener('popstate', update)
     return () => window.removeEventListener('popstate', update)
   }, [])
   const page = useMemo(() => resolvePage(window.location.pathname, window.location.hostname), [locationKey])
   if (page === 'workspace-create') return <WorkspaceCreatePage />
-  if (page === 'workspace-signup') return <WorkspaceSignUpPage />
+  if (page === 'workspace-signup') return <SignUpPage mode="organisation" />
+  if (page === 'employee-signup') return <SignUpPage mode="employee" />
   if (page === 'workspace-login') return <LoginPage portal="workspace" />
   if (page === 'employee-login') return <LoginPage portal="employee" />
   if (page === 'dashboard') return <DashboardPage />

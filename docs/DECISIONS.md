@@ -18,7 +18,8 @@
 | D-014 | No payroll compliance claim before specialist validation | Accepted |
 | D-015 | Role and permission—not client platform—determine accessible workflows | Accepted |
 | D-016 | Geofence evaluation, attendance policy and authoritative timestamps are server-side across every channel | MUST |
-| D-017 | Public website, web application and native app distribution are distinct delivery surfaces connected to the same product | Accepted |\n| D-018 | Neon Managed Better Auth provides identity; REGISTAFY-owned memberships and workforce roles provide tenant authorisation | Accepted direction; enablement and integration pending |
+| D-017 | Public website, web application and native app distribution are distinct delivery surfaces connected to the same product | Accepted |
+| D-018 | Neon Managed Better Auth provides identity; REGISTAFY-owned memberships and workforce roles provide tenant authorisation | Accepted direction; enablement and integration pending |
 
 ## Open decisions before production
 1. Native implementation choice after Android/iOS capability spikes for camera, location, secure storage, attestation, background behaviour and offline capture.
