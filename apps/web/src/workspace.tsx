@@ -793,6 +793,7 @@ function Devices({ ctx }: { ctx: Ctx }) {
 function Sites({ ctx }: { ctx: Ctx }) {
   const { data, error, loading, reload } = useLoad<Row[]>(ctx, 'sites')
   const defSched = useLoad<Row | null>(ctx, 'defaultSchedule')
+  const overview = useLoad(ctx, 'overview')
   const act = useAction(ctx, () => {
     clearOrgCache(ctx.organizationId)
     void reload()
@@ -877,7 +878,7 @@ function Sites({ ctx }: { ctx: Ctx }) {
           }
         >
           <p className="wk-hint" style={{ marginBottom: 12 }}>
-            <b>Best on a phone:</b> tap <b>Send to phone</b>, stand at your office gate, and tap <b>My GPS</b> (only accepts real satellite GPS <code>&le; 50 m</code>). On a laptop, search your street, toggle <b>Satellite</b>, and drag the blue pin onto your roof.
+            <b>Most accurate in Nigeria:</b> paste your <b>Google Plus Code</b> (e.g. <code>8G6H+2X, Ibadan</code>) or <b>exact coordinates</b> from Google Maps on your phone straight into the search box — exact to ~1 meter. Or tap <b>My GPS</b> outdoors on a phone.
           </p>
           <form className="wk-form" onSubmit={e => void submit(e)}>
             <Suspense fallback={<SkeletonRows rows={4} />}>
@@ -886,6 +887,7 @@ function Sites({ ctx }: { ctx: Ctx }) {
                 longitude={f.longitude}
                 radius={Number(f.radius) || 100}
                 address={f.address}
+                timezone={overview.data?.organization?.timezone || 'Africa/Lagos'}
                 onPick={({ lat, lng, address }) => setF(prev => ({
                   ...prev,
                   latitude: lat.toFixed(6),

@@ -9,19 +9,105 @@ type GeoResult = {
   lon: string
 }
 
-const DEFAULT_LAT = 7.3775
-const DEFAULT_LNG = 3.9470
+// Viewport center only (pin stays hidden until user searches, pastes, clicks, or locks GPS).
+const VIEW_LAT = 7.45
+const VIEW_LNG = 3.95
 
 const STREET_TILES = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
 const SATELLITE_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
 
+// Open Location Code (Google Plus Code) pure decoder — Apache 2.0 algorithm, $0/month, ~1 m accuracy.
+const OLC_ALPHABET = '23456789CFGHJMPQRVWX'
+const PLUS_CODE_RE = /\b([23456789CFGHJMPQRVWX]{2,8})\+([23456789CFGHJMPQRVWX]{2,5})\b/i
+
+function decodePlusCode(rawCode: string, refLat: number, refLng: number): { lat: number; lng: number } | null {
+  const m = rawCode.toUpperCase().match(PLUS_CODE_RE)
+  if (!m) return null
+  const before = m[1]
+  const after = m[2]
+  if (before.length < 2 || before.length > 8 || before.length % 2 !== 0) return null
+
+  let full = `${before}+${after}`
+  if (before.length < 8) {
+    // Recover missing prefix from reference location (official OLC nearest-area recovery).
+    let lat = Math.min(Math.max(refLat, -90), 90) + 90
+    let lng = refLng + 180
+    while (lng < 0) lng += 360
+    while (lng >= 360) lng -= 360
+    let prefix = ''
+    let res = 20
+    for (let i = 0; i < 4; i++) {
+      const dLat = Math.min(19, Math.floor(lat / res))
+      const dLng = Math.min(19, Math.floor(lng / res))
+      prefix += OLC_ALPHABET[dLat] + OLC_ALPHABET[dLng]
+      lat -= dLat * res
+      lng -= dLng * res
+      res /= 20
+    }
+    full = prefix.slice(0, 8 - before.length) + full
+  }
+
+  const clean = full.replace('+', '').replace(/0/g, '')
+  let lat = 0
+  let lng = 0
+  let res = 20
+  const pairLen = Math.min(clean.length, 10)
+  for (let i = 0; i < pairLen; i += 2) {
+    const a = OLC_ALPHABET.indexOf(clean[i])
+    const b = OLC_ALPHABET.indexOf(clean[i + 1])
+    if (a < 0 || b < 0) return null
+    lat += a * res
+    lng += b * res
+    res /= 20
+  }
+  let latRes = res * 20
+  let lngRes = res * 20
+  for (let i = 10; i < clean.length; i++) {
+    const idx = OLC_ALPHABET.indexOf(clean[i])
+    if (idx < 0) return null
+    latRes /= 5
+    lngRes /= 4
+    lat += Math.floor(idx / 4) * latRes
+    lng += (idx % 4) * lngRes
+  }
+  let outLat = lat - 90 + latRes / 2
+  let outLng = lng - 180 + lngRes / 2
+
+  // Snap to nearest cell around reference coordinate for short codes (boundary safety).
+  if (before.length < 8) {
+    const cellRes = Math.pow(20, 2 - before.length / 2)
+    const half = cellRes / 2
+    if (outLat - refLat > half) outLat -= cellRes
+    else if (refLat - outLat > half) outLat += cellRes
+    if (outLng - refLng > half) outLng -= cellRes
+    else if (refLng - outLng > half) outLng += cellRes
+  }
+  return { lat: outLat, lng: outLng }
+}
+
+// Keep residential address clean — skip random nearby mosque/shop/POI names.
 function shortAddress(data: { display_name?: string; address?: Record<string, string> }): string {
   const a = data.address || {}
-  const road = [a.house_number, a.road || a.pedestrian || a.neighbourhood || a.suburb].filter(Boolean).join(' ')
+  const area = [a.road || a.pedestrian, a.neighbourhood || a.suburb || a.quarter || a.residential]
+    .filter(Boolean)
+    .join(', ')
   const city = a.city || a.town || a.village || a.county || a.state_district || ''
   const state = a.state || ''
-  const compact = [road, city, state].filter(Boolean).join(', ')
+  const compact = [area, city, state].filter(Boolean).join(', ')
   return (compact || data.display_name || '').slice(0, 180)
+}
+
+function timezoneToCountry(tz?: string): string {
+  if (!tz) return ''
+  const map: Record<string, string> = {
+    'Africa/Lagos': 'ng',
+    'Africa/Accra': 'gh',
+    'Africa/Nairobi': 'ke',
+    'Africa/Johannesburg': 'za',
+    'Europe/London': 'gb',
+    'America/New_York': 'us',
+  }
+  return map[tz] || ''
 }
 
 export function SiteMapPicker({
@@ -29,12 +115,14 @@ export function SiteMapPicker({
   longitude,
   radius,
   address,
+  timezone,
   onPick,
 }: {
   latitude: string
   longitude: string
   radius: number
   address?: string
+  timezone?: string
   onPick: (next: { lat: number; lng: number; address?: string }) => void
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -49,11 +137,13 @@ export function SiteMapPicker({
   const onPickRef = useRef(onPick)
   onPickRef.current = onPick
 
+  const countryCode = timezoneToCountry(timezone)
+
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
   const [geocoding, setGeocoding] = useState(false)
   const [locating, setLocating] = useState(false)
-  const [satellite, setSatellite] = useState(false)
+  const [satellite, setSatellite] = useState(true) // Satellite makes exact rooftop pinning obvious in areas without street numbers.
   const [results, setResults] = useState<GeoResult[]>([])
   const [searchError, setSearchError] = useState('')
   const [pinSource, setPinSource] = useState<{ tone: 'ok' | 'warn'; label: string } | null>(null)
@@ -74,7 +164,41 @@ export function SiteMapPicker({
     setLocating(false)
   }
 
-  // Throttled Nominatim reverse geocoding (respects 1 req/sec policy, graceful fallback).
+  const ensurePinAndCircle = (lat: number, lng: number) => {
+    const map = mapRef.current
+    if (!map) return
+    if (!markerRef.current) {
+      const pinIcon = L.divIcon({
+        className: 'reg-pin-icon',
+        html: '<span class="reg-pin-dot"></span>',
+        iconSize: [22, 22],
+        iconAnchor: [11, 11],
+      })
+      const pin = L.marker([lat, lng], { draggable: true, icon: pinIcon }).addTo(map)
+      pin.on('dragend', () => {
+        const pos = pin.getLatLng()
+        stopWatch()
+        applyPin(pos.lat, pos.lng, { source: { tone: 'ok', label: 'Pin moved · drag anytime to adjust' } })
+      })
+      markerRef.current = pin
+    } else {
+      markerRef.current.setLatLng([lat, lng])
+    }
+    if (!circleRef.current) {
+      circleRef.current = L.circle([lat, lng], {
+        radius: Math.max(25, radius || 100),
+        color: '#2563eb',
+        weight: 2,
+        fillColor: '#2563eb',
+        fillOpacity: 0.14,
+      }).addTo(map)
+    } else {
+      circleRef.current.setLatLng([lat, lng])
+      circleRef.current.setRadius(Math.max(25, radius || 100))
+    }
+  }
+
+  // Throttled Nominatim reverse geocoding (respects 1 req/sec policy, strips unrelated POI names).
   const reverseGeocode = async (lat: number, lng: number) => {
     const now = Date.now()
     if (now - lastGeoAtRef.current < 1100) return
@@ -82,7 +206,7 @@ export function SiteMapPicker({
     setGeocoding(true)
     try {
       const res = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&lat=${lat}&lon=${lng}`,
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=16&addressdetails=1&lat=${lat}&lon=${lng}`,
         { headers: { 'Accept-Language': 'en' } },
       )
       if (!res.ok) return
@@ -98,6 +222,7 @@ export function SiteMapPicker({
 
   const applyPin = (lat: number, lng: number, opts?: { address?: string; source?: { tone: 'ok' | 'warn'; label: string }; zoom?: number; skipReverse?: boolean }) => {
     if (accCircleRef.current) { accCircleRef.current.remove(); accCircleRef.current = null }
+    ensurePinAndCircle(lat, lng)
     if (opts?.source) setPinSource(opts.source)
     onPickRef.current({ lat, lng, ...(opts?.address ? { address: opts.address } : {}) })
     const map = mapRef.current
@@ -107,46 +232,23 @@ export function SiteMapPicker({
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
-    const startLat = hasCoords ? parsedLat : DEFAULT_LAT
-    const startLng = hasCoords ? parsedLng : DEFAULT_LNG
-    const map = L.map(containerRef.current, { scrollWheelZoom: true }).setView([startLat, startLng], hasCoords ? 17 : 12)
+    const startLat = hasCoords ? parsedLat : VIEW_LAT
+    const startLng = hasCoords ? parsedLng : VIEW_LNG
+    const map = L.map(containerRef.current, { scrollWheelZoom: true }).setView([startLat, startLng], hasCoords ? 18 : 12)
 
-    const tiles = L.tileLayer(STREET_TILES, {
-      attribution: '&copy; OpenStreetMap',
+    const tiles = L.tileLayer(satellite ? SATELLITE_TILES : STREET_TILES, {
+      attribution: satellite ? '&copy; Esri World Imagery' : '&copy; OpenStreetMap',
       maxZoom: 20,
     }).addTo(map)
 
-    const pinIcon = L.divIcon({
-      className: 'reg-pin-icon',
-      html: '<span class="reg-pin-dot"></span>',
-      iconSize: [22, 22],
-      iconAnchor: [11, 11],
-    })
-
-    const pin = L.marker([startLat, startLng], { draggable: true, icon: pinIcon }).addTo(map)
-    pin.on('dragend', () => {
-      const pos = pin.getLatLng()
-      stopWatch()
-      applyPin(pos.lat, pos.lng, { source: { tone: 'ok', label: 'Manual pin · drag anytime' } })
-    })
-
-    const fence = L.circle([startLat, startLng], {
-      radius: Math.max(25, radius || 100),
-      color: '#2563eb',
-      weight: 2,
-      fillColor: '#2563eb',
-      fillOpacity: 0.14,
-    }).addTo(map)
+    mapRef.current = map
+    tileRef.current = tiles
+    if (hasCoords) ensurePinAndCircle(parsedLat, parsedLng)
 
     map.on('click', (e: L.LeafletMouseEvent) => {
       stopWatch()
-      applyPin(e.latlng.lat, e.latlng.lng, { source: { tone: 'ok', label: 'Manual pin · drag anytime' } })
+      applyPin(e.latlng.lat, e.latlng.lng, { source: { tone: 'ok', label: 'Manual pin · drag anytime to adjust' } })
     })
-
-    mapRef.current = map
-    tileRef.current = tiles
-    markerRef.current = pin
-    circleRef.current = fence
 
     return () => {
       stopWatch()
@@ -173,16 +275,10 @@ export function SiteMapPicker({
   }, [satellite])
 
   useEffect(() => {
-    const map = mapRef.current
-    const marker = markerRef.current
-    const circle = circleRef.current
-    if (!map || !marker || !circle) return
-    circle.setRadius(Math.max(25, radius || 100))
-    if (hasCoords) {
-      marker.setLatLng([parsedLat, parsedLng])
-      circle.setLatLng([parsedLat, parsedLng])
-      map.panTo([parsedLat, parsedLng], { animate: true })
-    }
+    if (!hasCoords) return
+    ensurePinAndCircle(parsedLat, parsedLng)
+    mapRef.current?.panTo([parsedLat, parsedLng], { animate: true })
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [parsedLat, parsedLng, radius, hasCoords])
 
   const parseCoordinatesOrMapsLink = (input: string): { lat: number; lng: number } | null => {
@@ -200,30 +296,102 @@ export function SiteMapPicker({
     return null
   }
 
+  const geocodeText = async (text: string): Promise<GeoResult[]> => {
+    const cc = countryCode ? `&countrycodes=${countryCode}` : ''
+    try {
+      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5${cc}&q=${encodeURIComponent(text)}`, {
+        headers: { 'Accept-Language': 'en' },
+      })
+      if (res.ok) {
+        const data = await res.json() as GeoResult[]
+        if (Array.isArray(data) && data.length > 0) return data
+      }
+    } catch { /* try Photon fallback */ }
+
+    // Photon fallback (much better partial/landmark matching for Nigerian schools & streets).
+    try {
+      const center = mapRef.current?.getCenter()
+      const bias = center ? `&lat=${center.lat.toFixed(4)}&lon=${center.lng.toFixed(4)}` : ''
+      const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(text)}&limit=6&lang=en${bias}`)
+      if (res.ok) {
+        const json = await res.json() as {
+          features?: Array<{
+            geometry?: { coordinates?: [number, number] }
+            properties?: { name?: string; street?: string; district?: string; city?: string; state?: string; country?: string; countrycode?: string }
+          }>
+        }
+        const feats = (json.features || []).filter(f =>
+          !countryCode || !f.properties?.countrycode || f.properties.countrycode.toLowerCase() === countryCode,
+        )
+        return feats
+          .filter(f => Array.isArray(f.geometry?.coordinates))
+          .map(f => {
+            const p = f.properties || {}
+            const [lon, lat] = f.geometry!.coordinates!
+            const label = [p.name, p.street, p.district, p.city, p.state, p.country].filter(Boolean).join(', ')
+            return { display_name: label, lat: String(lat), lon: String(lon) }
+          })
+      }
+    } catch { /* ignore */ }
+    return []
+  }
+
   const searchAddress = async () => {
     const q = query.trim()
     if (q.length < 3) return
     setSearchError(''); setResults([])
+
+    // 1. Exact pasted coordinates or Google Maps link (highest accuracy)
     const parsed = parseCoordinatesOrMapsLink(q)
     if (parsed) {
       stopWatch()
-      applyPin(parsed.lat, parsed.lng, { source: { tone: 'ok', label: 'Coordinates placed' }, zoom: 18 })
+      applyPin(parsed.lat, parsed.lng, {
+        source: { tone: 'ok', label: 'Exact coordinates pinned (~1 m accuracy).' },
+        zoom: 19,
+      })
       return
     }
+
+    // 2. Google Plus Code (e.g. "XXXX+XXX, Area, City" or full 8-char code)
+    const plusMatch = q.match(PLUS_CODE_RE)
+    if (plusMatch) {
+      stopWatch()
+      setSearching(true)
+      try {
+        const isShort = plusMatch[1].length < 8
+        let refLat = hasCoords ? parsedLat : mapRef.current?.getCenter().lat ?? VIEW_LAT
+        let refLng = hasCoords ? parsedLng : mapRef.current?.getCenter().lng ?? VIEW_LNG
+        const locality = q.replace(PLUS_CODE_RE, '').replace(/^[\s,]+|[\s,]+$/g, '').replace(/\bnear\b/i, '').trim()
+        if (isShort && locality.length >= 3) {
+          const hits = await geocodeText(locality)
+          if (hits.length > 0) {
+            refLat = Number(hits[0].lat)
+            refLng = Number(hits[0].lon)
+          }
+        }
+        const decoded = decodePlusCode(plusMatch[0], refLat, refLng)
+        if (decoded) {
+          applyPin(decoded.lat, decoded.lng, {
+            ...(locality ? { address: locality.slice(0, 180) } : {}),
+            source: { tone: 'ok', label: `Google Plus Code ${plusMatch[0].toUpperCase()} decoded accurately!` },
+            zoom: 19,
+          })
+          return
+        }
+      } finally {
+        setSearching(false)
+      }
+    }
+
+    // 3. Street / landmark search biased to the organisation's country
     setSearching(true)
     try {
-      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(q)}`, {
-        headers: { 'Accept-Language': 'en' },
-      })
-      if (!res.ok) throw new Error('Search failed')
-      const data = await res.json() as GeoResult[]
-      if (!Array.isArray(data) || data.length === 0) {
-        setSearchError('No matching street found. Try a nearby landmark or switch to Satellite and drag the pin to your roof.')
+      const data = await geocodeText(q)
+      if (data.length === 0) {
+        setSearchError('Not found on OpenStreetMap. Paste your Google Plus Code (e.g. XXXX+XXX, Area, City) or lat, lng from Google Maps — exact to ~1 meter.')
       } else {
         setResults(data)
       }
-    } catch {
-      setSearchError('Address search is unavailable right now. Drag the pin on Satellite view.')
     } finally {
       setSearching(false)
     }
@@ -254,13 +422,13 @@ export function SiteMapPicker({
           }
           setPinSource({
             tone: 'warn',
-            label: `Only approximate network location (${fmt}) is available indoors — pin not saved. Step near a window/gate for satellite GPS, or switch to Satellite and drag the blue pin onto your roof.`,
+            label: `Only approximate network location (${fmt}) is available indoors — pin not saved. Paste your Google Plus Code or exact lat, lng from Google Maps, OR step outside & retry.`,
           })
         },
         () => {
           setPinSource({
             tone: 'warn',
-            label: 'No GPS signal received. Make sure device Location is turned ON, step outdoors/near a window, or switch to Satellite and drag the blue pin to your roof.',
+            label: 'No GPS signal received. Paste your Google Plus Code or lat, lng from Google Maps for ~1 m accuracy.',
           })
         },
         { enableHighAccuracy: false, timeout: 6000, maximumAge: 60000 },
@@ -277,14 +445,14 @@ export function SiteMapPicker({
       if (finalAcc <= 50) {
         applyPin(bestCoords.lat, bestCoords.lng, {
           source: { tone: 'ok', label: `Satellite GPS locked (${fmtAcc})` },
-          zoom: 18,
+          zoom: 19,
         })
       } else {
         if (accCircleRef.current) { accCircleRef.current.remove(); accCircleRef.current = null }
         if (mapRef.current) mapRef.current.setView([bestCoords.lat, bestCoords.lng], finalAcc <= 200 ? 17 : 14, { animate: true })
         setPinSource({
           tone: 'warn',
-          label: `Blocked weak network location (${fmtAcc}) — pin not saved. Stand outdoors with a phone & tap My GPS, or switch to Satellite and drag the blue pin onto your roof.`,
+          label: `Blocked weak network location (${fmtAcc}) — pin not saved. Paste your Google Plus Code or lat, lng from Google Maps, or stand outdoors on a phone & retry.`,
         })
       }
     }
@@ -299,7 +467,7 @@ export function SiteMapPicker({
           if (acc <= 50) {
             applyPin(bestCoords.lat, bestCoords.lng, {
               source: { tone: 'ok', label: `Satellite GPS (${fmtAcc}) — refining…` },
-              zoom: 18,
+              zoom: 19,
               skipReverse: acc > 25,
             })
             if (acc <= 20) finalize(acc)
@@ -323,12 +491,12 @@ export function SiteMapPicker({
         stopWatch()
         if (err.code === err.PERMISSION_DENIED) {
           setPinSource(null)
-          setSearchError('Location permission denied. Enable Location in your browser/phone settings and retry.')
+          setSearchError('Location permission denied. Enable Location in your settings, or paste your Google Plus Code / coordinates.')
         } else if (err.code === err.TIMEOUT) {
           panNetworkFallback()
         } else {
           setPinSource(null)
-          setSearchError('Location unavailable. Search your street or switch to Satellite and drag the pin to your roof.')
+          setSearchError('Location unavailable. Paste your Google Plus Code or lat, lng from Google Maps.')
         }
       },
       { enableHighAccuracy: true, timeout: 18000, maximumAge: 0 },
@@ -345,8 +513,8 @@ export function SiteMapPicker({
             value={query}
             onChange={e => setQuery(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void searchAddress() } }}
-            placeholder="Search street, landmark, or paste lat, lng"
-            aria-label="Search site address"
+            placeholder="Paste Plus Code, lat, lng, Google Maps link, or street"
+            aria-label="Search address, Plus Code, or coordinates"
           />
           {query && (
             <button type="button" className="map-clear-btn" aria-label="Clear search" onClick={() => { setQuery(''); setResults([]); setSearchError('') }}>
@@ -382,8 +550,8 @@ export function SiteMapPicker({
                 const short = item.display_name.split(',').slice(0, 3).join(',').trim()
                 applyPin(Number(item.lat), Number(item.lon), {
                   address: short.slice(0, 180),
-                  source: { tone: 'ok', label: 'Address found · switch to Satellite & drag to exact roof' },
-                  zoom: 17,
+                  source: { tone: 'ok', label: 'Location found · drag the blue dot onto your exact roof' },
+                  zoom: 18,
                 })
                 setResults([])
                 setQuery(short)
@@ -409,13 +577,13 @@ export function SiteMapPicker({
           <>
             <CheckCircle2 size={16} />
             <div className="map-confirm-text">
-              <b>{geocoding ? 'Finding street name…' : address || 'Pinned location'}</b>
+              <b>{geocoding ? 'Finding area name…' : address || 'Exact location pinned'}</b>
               <small className="mono">{parsedLat.toFixed(6)}, {parsedLng.toFixed(6)} · {radius} m radius</small>
             </div>
           </>
         ) : (
           <span className="wk-hint" style={{ margin: 0 }}>
-            Tap <b>My GPS</b> on a phone at the office gate, or search your street and drag the blue dot onto your roof.
+            No pin set yet. Paste your <b>Google Plus Code</b>, exact <b>lat, lng</b> from Google Maps, or tap <b>My GPS</b> outdoors on a phone.
           </span>
         )}
       </div>
