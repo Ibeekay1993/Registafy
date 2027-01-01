@@ -305,7 +305,7 @@ function Overview({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
 }
 
 /* ---------------- People ---------------- */
-type ActiveInvite = { kind: 'employee' | 'member'; targetId: string; email: string; url: string; role?: string }
+type ActiveInvite = { kind: 'employee' | 'member'; targetId: string; email: string; url: string; role?: string; emailSent?: boolean }
 
 function InviteBadge({ status, sentAt, sentVia }: { status: string; sentAt?: string | null; sentVia?: string | null }) {
   if (status === 'active') return <span className="wk-chip wk-ok">Activated</span>
@@ -350,8 +350,13 @@ function InviteLinkModal({
           <button type="button" className="wk-icon-btn" onClick={onClose} aria-label="Close"><X size={16} /></button>
         </div>
         <p className="wk-hint">
-          Send this one-time link to <b>{invite.email}</b>. It expires in 7 days and locks sign-up to that email.
+          {invite.emailSent
+            ? <>An invitation email was sent automatically to <b>{invite.email}</b>. You can also copy or share the link below.</>
+            : <>Send this one-time link to <b>{invite.email}</b>. It expires in 7 days and locks sign-up to that email.</>}
         </p>
+        {invite.emailSent && (
+          <p className="wk-msg wk-msg-ok" style={{ margin: 0 }}>Email sent to {invite.email}.</p>
+        )}
         <div className="invite-url-row">
           <input readOnly value={invite.url} onFocus={e => e.currentTarget.select()} aria-label="Invite link" />
           <button type="button" className="wk-btn wk-small" onClick={() => void copy()}>
@@ -386,9 +391,11 @@ function InviteLinkModal({
           </a>
         </div>
         {feedback && <p className="wk-msg wk-msg-ok" style={{ margin: 0 }}>{feedback}</p>}
-        <p className="wk-hint" style={{ fontSize: 12 }}>
-          Note: Registafy does not auto-send invite emails until a Brevo or Resend API key is added to Netlify — use WhatsApp, Gmail, or Copy above.
-        </p>
+        {!invite.emailSent && (
+          <p className="wk-hint" style={{ fontSize: 12 }}>
+            Auto-email isn&apos;t connected yet (no Brevo or Resend API key set in Netlify), so share the link via WhatsApp, Gmail, Email app, or Copy.
+          </p>
+        )}
         <div className="bio-modal-actions">
           <button type="button" className="wk-btn" onClick={onClose}>Done</button>
         </div>
@@ -416,10 +423,10 @@ function People({ ctx }: { ctx: Ctx }) {
     e.preventDefault()
     setLatestInvite(null); setEmpMsg(null); setFormBusy(true)
     try {
-      const out = await api<{ id?: string; email?: string; inviteUrl?: string | null }>(ctx, 'createEmployee', f)
+      const out = await api<{ id?: string; email?: string; inviteUrl?: string | null; emailSent?: boolean }>(ctx, 'createEmployee', f)
       if (out?.inviteUrl && out?.id) {
-        setLatestInvite({ kind: 'employee', targetId: out.id, email: out.email || f.email, url: out.inviteUrl, role: 'employee' })
-        setEmpMsg({ ok: true, text: 'Employee added. Share the invite link to activate their account.' })
+        setLatestInvite({ kind: 'employee', targetId: out.id, email: out.email || f.email, url: out.inviteUrl, role: 'employee', emailSent: out.emailSent === true })
+        setEmpMsg({ ok: true, text: out.emailSent ? `Employee added and invite email sent to ${out.email || f.email}.` : 'Employee added. Share the invite link to activate their account.' })
       } else {
         setEmpMsg({ ok: true, text: 'Employee added.' })
       }
@@ -436,10 +443,10 @@ function People({ ctx }: { ctx: Ctx }) {
     e.preventDefault()
     setLatestInvite(null); setInvMsg(null); setFormBusy(true)
     try {
-      const out = await api<{ id?: string; email?: string; role?: string; inviteUrl?: string | null }>(ctx, 'inviteMember', inv)
+      const out = await api<{ id?: string; email?: string; role?: string; inviteUrl?: string | null; emailSent?: boolean }>(ctx, 'inviteMember', inv)
       if (out?.inviteUrl && out?.id) {
-        setLatestInvite({ kind: 'member', targetId: out.id, email: out.email || inv.email, url: out.inviteUrl, role: out.role || inv.role })
-        setInvMsg({ ok: true, text: 'Invitation created. Share the link to activate their account.' })
+        setLatestInvite({ kind: 'member', targetId: out.id, email: out.email || inv.email, url: out.inviteUrl, role: out.role || inv.role, emailSent: out.emailSent === true })
+        setInvMsg({ ok: true, text: out.emailSent ? `Invitation email sent to ${out.email || inv.email}.` : 'Invitation created. Share the link to activate their account.' })
       } else {
         setInvMsg({ ok: true, text: 'Invitation saved.' })
       }
@@ -455,8 +462,15 @@ function People({ ctx }: { ctx: Ctx }) {
   const regen = async (kind: 'employee' | 'member', targetId: string, fallbackEmail: string, role?: string) => {
     setLinkBusy(targetId)
     try {
-      const out = await api<{ email?: string; inviteUrl?: string; role?: string }>(ctx, 'regenerateInvite', { kind, targetId })
-      if (out?.inviteUrl) setLatestInvite({ kind, targetId, email: out.email || fallbackEmail, url: out.inviteUrl, role: out.role || role })
+      const out = await api<{ email?: string; inviteUrl?: string; role?: string; emailSent?: boolean }>(ctx, 'regenerateInvite', { kind, targetId })
+      if (out?.inviteUrl) {
+        setLatestInvite({ kind, targetId, email: out.email || fallbackEmail, url: out.inviteUrl, role: out.role || role, emailSent: out.emailSent === true })
+        if (out.emailSent) {
+          clearOrgCache(ctx.organizationId)
+          if (kind === 'employee') await emp.reload()
+          else await mem.reload()
+        }
+      }
     } catch (err) {
       const msg = { ok: false, text: err instanceof Error ? err.message : 'Could not generate invite link' }
       if (kind === 'employee') setEmpMsg(msg); else setInvMsg(msg)

@@ -34,10 +34,24 @@ function buildInviteUrl(request: Request, rawToken: string): string {
 }
 
 // Optional automatic email delivery when BREVO_API_KEY or RESEND_API_KEY is configured in Netlify.
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] || ch))
+}
+
 async function trySendInviteEmail(input: { to: string; name?: string; role: string; inviteUrl: string }): Promise<boolean> {
   const fromEmail = process.env.REGISTAFY_MAIL_FROM?.trim() || ''
   const subject = 'Your Registafy invitation'
-  const textBody = `Hello${input.name ? ` ${input.name}` : ''},\n\nYou have been invited to join Registafy as ${input.role.replace(/_/g, ' ')}.\nOpen this link to set up your account:\n${input.inviteUrl}\n\nThis link expires in 7 days.`
+  const roleLabel = input.role.replace(/_/g, ' ')
+  const greeting = input.name ? `Hello ${input.name},` : 'Hello,'
+  const textBody = `${greeting}\n\nYou have been invited to join Registafy as ${roleLabel}.\nOpen this link to set up your account:\n${input.inviteUrl}\n\nThis link expires in 7 days.`
+  const htmlBody = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:520px;margin:0 auto;padding:24px;color:#17211d;line-height:1.5">
+<p style="font-weight:600;font-size:18px;margin:0 0 16px;color:#143b32">Registafy</p>
+<p style="margin:0 0 12px">${escapeHtml(greeting)}</p>
+<p style="margin:0 0 20px">You have been invited to join Registafy as <strong>${escapeHtml(roleLabel)}</strong>. Use the button below to accept your invitation and set up your account.</p>
+<p style="margin:0 0 20px"><a href="${escapeHtml(input.inviteUrl)}" style="display:inline-block;background:#143b32;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600">Accept invitation</a></p>
+<p style="margin:0 0 8px;font-size:12px;color:#52615c">Or paste this link into your browser:<br/><a href="${escapeHtml(input.inviteUrl)}" style="color:#143b32;word-break:break-all">${escapeHtml(input.inviteUrl)}</a></p>
+<p style="margin:16px 0 0;font-size:12px;color:#52615c">This one-time link expires in 7 days and is locked to ${escapeHtml(input.to)}.</p>
+</div>`
   const brevoKey = process.env.BREVO_API_KEY?.trim()
   if (brevoKey && fromEmail) {
     try {
@@ -49,6 +63,7 @@ async function trySendInviteEmail(input: { to: string; name?: string; role: stri
           to: [{ email: input.to, ...(input.name ? { name: input.name } : {}) }],
           subject,
           textContent: textBody,
+          htmlContent: htmlBody,
         }),
       })
       return res.ok
@@ -60,7 +75,7 @@ async function trySendInviteEmail(input: { to: string; name?: string; role: stri
       const res = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: { Authorization: `Bearer ${resendKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ from: `Registafy <${fromEmail}>`, to: [input.to], subject, text: textBody }),
+        body: JSON.stringify({ from: `Registafy <${fromEmail}>`, to: [input.to], subject, text: textBody, html: htmlBody }),
       })
       return res.ok
     } catch { return false }
@@ -251,12 +266,25 @@ export default async function handler(request: Request): Promise<Response> {
         sql`select app.issue_invite_token(${organizationId}::uuid, ${kind}, ${targetId}::uuid, ${tok.hash}, 7) as r`,
       ])
       const meta = (issued[1] as Array<{ r: { email?: string; role?: string; expires_at?: string } }>)[0]?.r
+      const inviteUrl = buildInviteUrl(request, tok.raw)
+      const recipientEmail = meta?.email ?? ''
+      const role = meta?.role ?? (kind === 'employee' ? 'employee' : 'member')
+      const emailSent = recipientEmail
+        ? await trySendInviteEmail({ to: recipientEmail, role, inviteUrl })
+        : false
+      if (emailSent) {
+        await sql.transaction([
+          sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+          sql`select app.mark_invite_sent(${organizationId}::uuid, ${kind}, ${targetId}::uuid, 'email')`,
+        ]).catch(() => undefined)
+      }
       return json({
         ok: true,
         data: {
           email: meta?.email ?? null,
           role: meta?.role ?? null,
-          inviteUrl: buildInviteUrl(request, tok.raw),
+          inviteUrl,
+          emailSent,
           expiresAt: meta?.expires_at ?? null,
         },
       })
