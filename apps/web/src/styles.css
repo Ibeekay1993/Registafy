@@ -895,3 +895,4 @@ button, input, select { font-family: inherit; }
 .day-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .invite-status-cell { display: grid; gap: 2px; justify-items: start; }
 .invite-status-cell small { font-size: 11px; color: var(--ink-muted); }
+.wk-field-label { display: block; font-size: 13px; font-weight: 500; color: var(--ink-secondary); }

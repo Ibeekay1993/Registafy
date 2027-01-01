@@ -758,6 +758,29 @@ function Roster({ ctx }: { ctx: Ctx }) {
   const [d, setD] = useState({ enabled: true, name: 'Standard hours', siteId: '', start: '08:00', end: '16:00', workDays: [1, 2, 3, 4, 5], grace: '15' })
   const [s, setS] = useState({ name: '', start: '08:00', end: '16:00', grace: '10' })
   const [a, setA] = useState({ employeeId: '', siteId: '', shiftId: '', date: todayIso() })
+  const [rot, setRot] = useState({
+    siteId: '',
+    startDate: todayIso(),
+    weeks: '4',
+    workDays: [1, 2, 3, 4, 5],
+    employeeIds: [] as string[],
+    shiftIds: [] as string[],
+    stagger: true,
+  })
+  const genRot = useAction(ctx, () => void asg.reload())
+
+  const toggleRotList = (key: 'employeeIds' | 'shiftIds', id: string) => {
+    setRot(prev => ({
+      ...prev,
+      [key]: prev[key].includes(id) ? prev[key].filter(x => x !== id) : [...prev[key], id],
+    }))
+  }
+  const toggleRotDay = (day: number) => {
+    setRot(prev => ({
+      ...prev,
+      workDays: prev.workDays.includes(day) ? prev.workDays.filter(x => x !== day) : [...prev.workDays, day].sort((x, y) => x - y),
+    }))
+  }
 
   useEffect(() => {
     if (defSched.data) {
@@ -876,7 +899,122 @@ function Roster({ ctx }: { ctx: Ctx }) {
         </Card>
       )}
       {canAssign && (
-        <Card title="Assign shift">
+        <Card title="Auto-rotate shifts (week on week)">
+          <p className="wk-hint" style={{ marginBottom: 14 }}>
+            Pick your shifts and staff once — Registafy rotates everyone week-by-week automatically and shows each worker their upcoming shifts on their <b>Today</b> screen.
+          </p>
+          <form
+            className="wk-form"
+            onSubmit={e => {
+              e.preventDefault()
+              void genRot.run(
+                'generateRoster',
+                {
+                  employeeIds: rot.employeeIds,
+                  siteId: rot.siteId,
+                  shiftIds: rot.shiftIds,
+                  startDate: rot.startDate,
+                  weeks: Number(rot.weeks),
+                  workDays: rot.workDays,
+                  stagger: rot.stagger,
+                },
+                'Rotating roster generated',
+              )
+            }}
+          >
+            <Field label="Site">
+              <CustomSelect
+                value={rot.siteId}
+                onChange={siteId => setRot({ ...rot, siteId })}
+                ariaLabel="Rotation site"
+                placeholder="Select site"
+                options={(sites.data ?? []).filter(x => x.status === 'active').map(x => ({ value: x.id, label: x.name }))}
+              />
+            </Field>
+            <Field label="Start date"><input required type="date" value={rot.startDate} onChange={e => setRot({ ...rot, startDate: e.target.value })} /></Field>
+            <Field label="Weeks ahead">
+              <CustomSelect
+                value={rot.weeks}
+                onChange={weeks => setRot({ ...rot, weeks })}
+                ariaLabel="Weeks ahead"
+                options={[
+                  { value: '2', label: '2 weeks' },
+                  { value: '4', label: '4 weeks' },
+                  { value: '8', label: '8 weeks' },
+                  { value: '12', label: '12 weeks' },
+                ]}
+              />
+            </Field>
+            <div className="wk-actions" style={{ display: 'grid', gap: 12 }}>
+              <div>
+                <span className="wk-field-label">Shift rotation order (pick 2+ to rotate weekly)</span>
+                <div className="day-chips" style={{ marginTop: 6 }}>
+                  {(shifts.data ?? []).map(sh => {
+                    const orderIdx = rot.shiftIds.indexOf(sh.id)
+                    return (
+                      <button
+                        key={sh.id}
+                        type="button"
+                        className={`day-chip ${orderIdx >= 0 ? 'on' : ''}`}
+                        onClick={() => toggleRotList('shiftIds', sh.id)}
+                      >
+                        {orderIdx >= 0 ? `${orderIdx + 1}. ` : ''}{sh.name} ({sh.start}–{sh.end})
+                      </button>
+                    )
+                  })}
+                  {(shifts.data ?? []).length === 0 && <span className="wk-hint">Create shifts above first</span>}
+                </div>
+              </div>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                  <span className="wk-field-label">Employees</span>
+                  <button
+                    type="button"
+                    className="inline-link"
+                    onClick={() => setRot(prev => ({
+                      ...prev,
+                      employeeIds: (emp.data ?? []).filter(x => x.status === 'active').map(x => x.id),
+                    }))}
+                  >
+                    Select all active
+                  </button>
+                </div>
+                <div className="day-chips">
+                  {(emp.data ?? []).filter(x => x.status === 'active').map(x => (
+                    <button
+                      key={x.id}
+                      type="button"
+                      className={`day-chip ${rot.employeeIds.includes(x.id) ? 'on' : ''}`}
+                      onClick={() => toggleRotList('employeeIds', x.id)}
+                    >
+                      {x.name}
+                    </button>
+                  ))}
+                  {(emp.data ?? []).filter(x => x.status === 'active').length === 0 && <span className="wk-hint">No active employees yet</span>}
+                </div>
+              </div>
+              <div className="day-chips-wrap">
+                <div className="day-chips">
+                  {DAY_LABELS.map(([num, label]) => (
+                    <button key={num} type="button" className={`day-chip ${rot.workDays.includes(num) ? 'on' : ''}`} onClick={() => toggleRotDay(num)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  className="wk-btn"
+                  disabled={genRot.busy || !rot.siteId || rot.employeeIds.length === 0 || rot.shiftIds.length === 0}
+                >
+                  {genRot.busy ? <LoaderCircle size={15} className="spin" /> : null} Generate rotating roster
+                </button>
+              </div>
+            </div>
+          </form>
+          <Msg msg={genRot.msg} />
+        </Card>
+      )}
+      {canAssign && (
+        <Card title="Assign single shift (override)">
           <form className="wk-form wk-inline" onSubmit={e => { e.preventDefault(); void assign.run('assignShift', a, 'Shift assigned') }}>
             <Field label="Employee">
               <CustomSelect
@@ -1121,6 +1259,7 @@ function Audit({ ctx }: { ctx: Ctx }) {
 /* ---------------- Employee Today (Biometrics + Camera + GPS) ---------------- */
 function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
   const { data, error, loading, reload } = useLoad(ctx, 'myToday')
+  const upcoming = useLoad<Row[]>(ctx, 'myUpcoming')
   const [bioCount, setBioCount] = useState(0)
   const [bioSupported, setBioSupported] = useState(false)
   const [bioVer, setBioVer] = useState<{ verificationId: string; deviceLabel: string } | null>(null)
@@ -1273,6 +1412,38 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
               <div className="wk-list-row"><span>Biometrics</span><button className="wk-row-link" onClick={() => go('security')}>{bioCount > 0 ? `${bioCount} linked` : 'Set up'}</button></div>
             </div>
           </section>
+
+          {upcoming.data && upcoming.data.length > 0 && (() => {
+            const first = upcoming.data[0]
+            const nextChange = upcoming.data.find(item => item.shift !== first?.shift || item.start !== first?.start)
+            return (
+              <section className="wk-card" style={{ gridColumn: '1 / -1' }}>
+                <div className="wk-card-head">
+                  <h3>Upcoming shifts</h3>
+                  {nextChange && (
+                    <span className="wk-chip wk-warn">
+                      Next change: {nextChange.date} → {nextChange.shift} ({nextChange.start})
+                    </span>
+                  )}
+                </div>
+                <div className="wk-scroll">
+                  <table className="wk-table">
+                    <thead><tr><th>Date</th><th>Shift</th><th>Hours</th><th>Site</th></tr></thead>
+                    <tbody>
+                      {upcoming.data.map(u => (
+                        <tr key={u.date}>
+                          <td className="mono">{u.date}</td>
+                          <td>{u.shift}</td>
+                          <td className="mono">{u.start} – {u.end}</td>
+                          <td>{u.site}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )
+          })()}
         </div>
       )}
       {showCamera && (

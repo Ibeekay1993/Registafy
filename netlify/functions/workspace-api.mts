@@ -57,6 +57,12 @@ const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> 
   },
   createShift: (sql, o, p) => sql`select app.create_shift(${o}::uuid, ${text(p.name, 2, 80)}, ${time(p.start)}::time, ${time(p.end)}::time, ${int(p.grace ?? 10, 0, 240)}) as r`,
   assignShift: (sql, o, p) => sql`select app.assign_shift(${o}::uuid, ${uuid(p.employeeId)}::uuid, ${uuid(p.siteId)}::uuid, ${uuid(p.shiftId)}::uuid, ${date(p.date)}::date) as r`,
+  generateRoster: (sql, o, p) => {
+    const empIds = Array.isArray(p.employeeIds) ? p.employeeIds.map(x => uuid(x)) : []
+    const shiftIds = Array.isArray(p.shiftIds) ? p.shiftIds.map(x => uuid(x)) : []
+    const workDays = Array.isArray(p.workDays) ? p.workDays.map(d => int(d, 1, 7)) : [1, 2, 3, 4, 5]
+    return sql`select app.generate_rotating_roster(${o}::uuid, ${empIds}::uuid[], ${uuid(p.siteId)}::uuid, ${shiftIds}::uuid[], ${date(p.startDate)}::date, ${int(p.weeks ?? 4, 1, 12)}, ${workDays}::integer[], ${p.stagger !== false}) as r`
+  },
   assignments: (sql, o, p) => sql`select app.list_assignments(${o}::uuid, ${date(p.from)}::date, ${int(p.days ?? 7, 1, 31)}) as r`,
   attendance: (sql, o, p) => sql`select app.list_attendance(${o}::uuid, ${int(p.limit ?? 50, 1, 200)}, ${p.onlyReview === true}) as r`,
   reviewEvent: (sql, o, p) => sql`select app.review_attendance_event(${o}::uuid, ${uuid(p.eventId)}::uuid, ${text(p.decision, 3, 30)}, ${text(p.reason, 3, 1000)}) as r`,
@@ -65,6 +71,7 @@ const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> 
   decideEarlyLeave: (sql, o, p) => sql`select app.decide_early_leave(${o}::uuid, ${uuid(p.requestId)}::uuid, ${p.approve === true}, ${text(p.reason, 3, 500)}) as r`,
   audit: (sql, o, p) => sql`select app.list_audit(${o}::uuid, ${int(p.limit ?? 50, 1, 200)}) as r`,
   myToday: (sql, o) => sql`select app.my_today(${o}::uuid) as r`,
+  myUpcoming: (sql, o) => sql`select app.my_upcoming_shifts(${o}::uuid, 14) as r`,
   myAttendance: (sql, o) => sql`select app.my_attendance(${o}::uuid, 30) as r`,
 }
 
