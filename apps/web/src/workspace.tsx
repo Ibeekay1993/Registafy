@@ -84,6 +84,8 @@ const REASONS: Record<string, string> = {
   DEVICE_NOT_BOUND: 'Device not bound',
   DEVICE_INTEGRITY_FAIL: 'Device integrity check failed',
   FACE_FAILED: 'Face verification pending provider',
+  FACE_PENDING_PROVIDER: 'Face photo visual check only',
+  LATE_CLOCK_IN: 'Late arrival',
   TIME_DRIFT: 'Device clock differs from server',
   CHANNEL_WEAK_EVIDENCE: 'Recorded from web browser',
   NO_SCHEDULED_SHIFT: 'No shift scheduled today',
@@ -1202,7 +1204,136 @@ function Roster({ ctx }: { ctx: Ctx }) {
 }
 
 /* ---------------- Attendance & Review ---------------- */
+function formatLateDuration(minutes: number): string {
+  const m = Math.max(0, Math.round(minutes))
+  if (m < 60) return `${m} min`
+  const h = Math.floor(m / 60)
+  const rem = m % 60
+  return rem ? `${h}h ${rem}m` : `${h}h`
+}
+
+function LateReport({ ctx }: { ctx: Ctx }) {
+  const [period, setPeriod] = useState<'daily' | 'monthly' | 'quarterly' | 'custom'>('daily')
+  const [from, setFrom] = useState(todayIso())
+  const [to, setTo] = useState(todayIso())
+  const params = period === 'custom' ? { period, from, to } : { period }
+  const { data, error, loading } = useLoad<{
+    period: string
+    from_date: string
+    to_date: string
+    summary: { total_clock_ins: number; total_late_events: number; on_time_clock_ins: number; late_employees: number; total_late_minutes: number }
+    employees: Array<{ employee_id: string; employee_number: string; employee_name: string; department?: string | null; late_count: number; total_late_minutes: number; avg_late_minutes: number; last_late_at: string }>
+    events: Array<{ id: string; date: string; employee_number: string; name: string; department?: string | null; recorded_at: string; late_minutes: number; status: string }>
+  }>(ctx, 'latenessReport', params)
+
+  const s = data?.summary
+  const onTimeRate = s && s.total_clock_ins > 0 ? Math.round((s.on_time_clock_ins / s.total_clock_ins) * 100) : null
+
+  const exportCsv = () => {
+    if (!data?.employees?.length) return
+    downloadCsv(
+      `registafy-late-report-${period}-${data.from_date}-to-${data.to_date}.csv`,
+      ['Employee ID', 'Name', 'Department', 'Late count', 'Total late (min)', 'Avg late (min)', 'Last late'],
+      data.employees.map(e => [e.employee_number, e.employee_name, e.department ?? '', e.late_count, e.total_late_minutes, e.avg_late_minutes, e.last_late_at]),
+    )
+  }
+
+  return (
+    <div style={{ display: 'grid', gap: 16 }}>
+      <Card
+        title="Late arrivals"
+        action={data?.employees?.length ? (
+          <button type="button" className="wk-btn wk-ghost wk-small" onClick={exportCsv}>
+            <Download size={14} /> Export CSV
+          </button>
+        ) : undefined}
+      >
+        <div className="wk-seg-tabs" role="tablist" aria-label="Report period">
+          {([['daily', 'Daily'], ['monthly', 'Monthly'], ['quarterly', 'Quarterly'], ['custom', 'Custom']] as const).map(([id, label]) => (
+            <button key={id} type="button" role="tab" aria-selected={period === id} className={period === id ? 'on' : ''} onClick={() => setPeriod(id)}>
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {period === 'custom' && (
+          <div className="wk-form wk-inline" style={{ marginTop: 12 }}>
+            <Field label="From"><input type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field>
+            <Field label="To"><input type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>
+          </div>
+        )}
+
+        {data && (
+          <p className="wk-hint" style={{ marginTop: 10 }}>
+            Showing <b className="mono">{data.from_date}</b>{data.to_date !== data.from_date ? <> to <b className="mono">{data.to_date}</b></> : null}
+          </p>
+        )}
+
+        <State loading={loading} error={error} />
+
+        {s && (
+          <div className="wk-tiles" style={{ marginTop: 12 }}>
+            <div className="wk-tile"><span>Late clock-ins</span><b>{s.total_late_events}</b></div>
+            <div className="wk-tile"><span>Late staff</span><b>{s.late_employees}</b></div>
+            <div className="wk-tile"><span>Total late time</span><b>{formatLateDuration(s.total_late_minutes)}</b></div>
+            <div className="wk-tile"><span>On-time rate</span><b>{onTimeRate === null ? '—' : `${onTimeRate}%`}</b></div>
+          </div>
+        )}
+      </Card>
+
+      {data && (
+        <Card title="Staff ranked by late arrivals">
+          {data.employees.length ? (
+            <div className="wk-scroll">
+              <table className="wk-table">
+                <thead>
+                  <tr><th>ID</th><th>Employee</th><th>Department</th><th>Times late</th><th>Total late</th><th>Average</th><th>Last late</th></tr>
+                </thead>
+                <tbody>
+                  {data.employees.map(e => (
+                    <tr key={e.employee_id}>
+                      <td className="mono">{e.employee_number}</td>
+                      <td>{e.employee_name}</td>
+                      <td>{e.department ?? ''}</td>
+                      <td><span className="wk-chip wk-warn">{e.late_count}</span></td>
+                      <td className="mono">{formatLateDuration(e.total_late_minutes)}</td>
+                      <td className="mono">{formatLateDuration(e.avg_late_minutes)}</td>
+                      <td className="mono">{fmt(e.last_late_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <Empty text="No late arrivals in this period" />}
+        </Card>
+      )}
+
+      {data && data.events.length > 0 && (
+        <Card title="Recent late clock-ins">
+          <div className="wk-scroll">
+            <table className="wk-table">
+              <thead><tr><th>Date</th><th>Clocked in</th><th>Employee</th><th>Late by</th><th>Status</th></tr></thead>
+              <tbody>
+                {data.events.map(ev => (
+                  <tr key={ev.id}>
+                    <td className="mono">{ev.date}</td>
+                    <td className="mono">{fmt(ev.recorded_at)}</td>
+                    <td>{ev.name}<small className="mono">{ev.employee_number}</small></td>
+                    <td><span className="wk-chip wk-warn">+{formatLateDuration(ev.late_minutes)}</span></td>
+                    <td><Chip value={ev.status} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+    </div>
+  )
+}
+
 function Attendance({ ctx, onlyReview }: { ctx: Ctx; onlyReview: boolean }) {
+  const [view, setView] = useState<'log' | 'late'>('log')
   const { data, error, loading, reload } = useLoad<Row[]>(ctx, 'attendance', { limit: 100, onlyReview })
   const act = useAction(ctx, () => void reload())
   const [reason, setReason] = useState<Record<string, string>>({})
@@ -1212,75 +1343,92 @@ function Attendance({ ctx, onlyReview }: { ctx: Ctx; onlyReview: boolean }) {
     if (!data?.length) return
     downloadCsv(
       `registafy-attendance-${todayIso()}.csv`,
-      ['Time', 'Employee', 'Employee ID', 'Event', 'Status', 'Biometric Verified', 'Notes'],
-      data.map(r => [r.at, r.employee, r.employee_number, r.event_type, r.status, r.biometric_verified ? 'Yes' : 'No', reasonText(r.reason_codes).join('; ')]),
+      ['Time', 'Employee', 'Employee ID', 'Event', 'Status', 'Late (min)', 'Biometric Verified', 'Notes'],
+      data.map(r => [r.at, r.employee, r.employee_number, r.event_type, r.status, r.late_minutes ?? 0, r.biometric_verified ? 'Yes' : 'No', reasonText(r.reason_codes).join('; ')]),
     )
   }
 
   return (
-    <Card
-      title={onlyReview ? 'Review queue' : 'Attendance log'}
-      action={!onlyReview && data?.length ? (
-        <button type="button" className="wk-btn wk-ghost wk-small" onClick={exportCsv}>
-          <Download size={14} /> Export CSV
-        </button>
-      ) : undefined}
-    >
-      <State loading={loading} error={error} />
-      <Msg msg={act.msg} />
-      {data && (data.length ? (
-        <div className="wk-scroll">
-          <table className="wk-table">
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th>Employee</th>
-                <th>Event</th>
-                <th>Status</th>
-                <th>Proof</th>
-                <th>Notes</th>
-                {onlyReview && canReview && <th>Decision</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {data.map(r => (
-                <tr key={r.id}>
-                  <td className="mono">{fmt(r.at)}</td>
-                  <td>{r.employee}<small className="mono">{r.employee_number}</small></td>
-                  <td className="cap">{String(r.event_type).replace(/_/g, ' ')}</td>
-                  <td><Chip value={r.status} /></td>
-                  <td>
-                    <div className="wk-proof-tags">
-                      {r.biometric_verified && <span className="wk-chip wk-ok"><Fingerprint size={12} /> Verified</span>}
-                      {r.face_capture_sha256 && <span className="wk-chip wk-neutral"><Camera size={12} /> Photo</span>}
-                    </div>
-                  </td>
-                  <td>
-                    {reasonText(r.reason_codes).join(' · ')}
-                    {r.distance_m ? ` (${r.distance_m} m)` : ''}
-                    {r.review_reason ? ` — ${r.review_reason}` : ''}
-                  </td>
-                  {onlyReview && canReview && (
-                    <td className="wk-decide">
-                      <input
-                        aria-label="Reason"
-                        placeholder="Reason"
-                        value={reason[r.id] ?? ''}
-                        onChange={e => setReason({ ...reason, [r.id]: e.target.value })}
-                      />
-                      <div className="wk-btn-row">
-                        <button className="wk-btn wk-small" disabled={act.busy || (reason[r.id] ?? '').trim().length < 3} onClick={() => void act.run('reviewEvent', { eventId: r.id, decision: 'accepted', reason: reason[r.id] }, 'Accepted')}>Accept</button>
-                        <button className="wk-btn wk-ghost wk-small" disabled={act.busy || (reason[r.id] ?? '').trim().length < 3} onClick={() => void act.run('reviewEvent', { eventId: r.id, decision: 'rejected', reason: reason[r.id] }, 'Rejected')}>Reject</button>
-                      </div>
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+    <div style={{ display: 'grid', gap: 16 }}>
+      {!onlyReview && (
+        <div className="wk-seg-tabs" role="tablist" aria-label="Attendance view">
+          <button type="button" role="tab" aria-selected={view === 'log'} className={view === 'log' ? 'on' : ''} onClick={() => setView('log')}>
+            Attendance log
+          </button>
+          <button type="button" role="tab" aria-selected={view === 'late'} className={view === 'late' ? 'on' : ''} onClick={() => setView('late')}>
+            Late report
+          </button>
         </div>
-      ) : <Empty text={onlyReview ? 'Nothing waiting for review' : 'No attendance events yet'} />)}
-    </Card>
+      )}
+
+      {!onlyReview && view === 'late' ? (
+        <LateReport ctx={ctx} />
+      ) : (
+        <Card
+          title={onlyReview ? 'Review queue' : 'Attendance log'}
+          action={!onlyReview && data?.length ? (
+            <button type="button" className="wk-btn wk-ghost wk-small" onClick={exportCsv}>
+              <Download size={14} /> Export CSV
+            </button>
+          ) : undefined}
+        >
+          <State loading={loading} error={error} />
+          <Msg msg={act.msg} />
+          {data && (data.length ? (
+            <div className="wk-scroll">
+              <table className="wk-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Employee</th>
+                    <th>Event</th>
+                    <th>Status</th>
+                    <th>Proof</th>
+                    <th>Notes</th>
+                    {onlyReview && canReview && <th>Decision</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.map(r => (
+                    <tr key={r.id}>
+                      <td className="mono">{fmt(r.at)}</td>
+                      <td>{r.employee}<small className="mono">{r.employee_number}</small></td>
+                      <td className="cap">{String(r.event_type).replace(/_/g, ' ')}</td>
+                      <td><Chip value={r.status} /></td>
+                      <td>
+                        <div className="wk-proof-tags">
+                          {r.biometric_verified && <span className="wk-chip wk-ok"><Fingerprint size={12} /> Verified</span>}
+                          {r.face_capture_sha256 && <span className="wk-chip wk-neutral"><Camera size={12} /> Photo</span>}
+                        </div>
+                      </td>
+                      <td>
+                        {reasonText(r.reason_codes).join(' · ')}
+                        {r.distance_m ? ` (${r.distance_m} m)` : ''}
+                        {r.review_reason ? ` — ${r.review_reason}` : ''}
+                      </td>
+                      {onlyReview && canReview && (
+                        <td className="wk-decide">
+                          <input
+                            aria-label="Reason"
+                            placeholder="Reason"
+                            value={reason[r.id] ?? ''}
+                            onChange={e => setReason({ ...reason, [r.id]: e.target.value })}
+                          />
+                          <div className="wk-btn-row">
+                            <button className="wk-btn wk-small" disabled={act.busy || (reason[r.id] ?? '').trim().length < 3} onClick={() => void act.run('reviewEvent', { eventId: r.id, decision: 'accepted', reason: reason[r.id] }, 'Accepted')}>Accept</button>
+                            <button className="wk-btn wk-ghost wk-small" disabled={act.busy || (reason[r.id] ?? '').trim().length < 3} onClick={() => void act.run('reviewEvent', { eventId: r.id, decision: 'rejected', reason: reason[r.id] }, 'Rejected')}>Reject</button>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <Empty text={onlyReview ? 'Nothing waiting for review' : 'No attendance events yet'} />)}
+        </Card>
+      )}
+    </div>
   )
 }
 
@@ -1396,7 +1544,7 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
   const [showCamera, setShowCamera] = useState(false)
   const [busy, setBusy] = useState(false)
   const [bioBusy, setBioBusy] = useState(false)
-  const [result, setResult] = useState<{ tone: 'ok' | 'warn' | 'bad'; lines: string[] } | null>(null)
+  const [result, setResult] = useState<{ tone: 'ok' | 'warn' | 'bad'; title: string; subtitle?: string; checks: string[] } | null>(null)
 
   useEffect(() => {
     void Promise.all([isPlatformBiometricSupported(), listBiometrics(ctx.token).catch(() => [])]).then(([sup, list]) => {
@@ -1417,7 +1565,7 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
       const verified = await verifyBiometric(ctx.token, eventType, ctx.organizationId)
       setBioVer(verified)
     } catch (e) {
-      setResult({ tone: 'bad', lines: [friendlyBioError(e, 'Biometric verification failed.')] })
+      setResult({ tone: 'bad', title: 'Biometric check not completed', checks: [friendlyBioError(e, 'Biometric verification failed.')] })
     } finally {
       setBioBusy(false)
     }
@@ -1457,15 +1605,42 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
       })
       const out = await response.json().catch(() => ({})) as Row
       if (!response.ok || !out.ok) throw new Error(out.error || 'Could not record attendance')
-      const lines = reasonText(out.reason_codes)
-      if (out.status === 'accepted') setResult({ tone: 'ok', lines: [eventType === 'clock_in' ? 'Clocked in' : 'Clocked out'] })
-      else if (out.status === 'review') setResult({ tone: 'warn', lines: ['Recorded for manager review', ...lines] })
-      else setResult({ tone: 'bad', lines: ['Not recorded', ...lines] })
+      const checks = reasonText(out.reason_codes).filter(Boolean)
+      const lateMin = Number(out.late_minutes ?? 0)
+      const isLate = eventType === 'clock_in' && lateMin > 0
+      if (out.status === 'accepted') {
+        setResult({
+          tone: isLate ? 'warn' : 'ok',
+          title: eventType === 'clock_in'
+            ? (isLate ? `Clocked in — late by ${formatLateDuration(lateMin)}` : 'Clocked in on time')
+            : 'Clocked out',
+          subtitle: isLate ? 'Your attendance has been recorded and flagged as a late arrival.' : 'All required checks passed.',
+          checks,
+        })
+      } else if (out.status === 'review') {
+        setResult({
+          tone: 'warn',
+          title: eventType === 'clock_in'
+            ? (isLate ? `Clocked in (pending review) — late by ${formatLateDuration(lateMin)}` : 'Clocked in — pending review')
+            : 'Clocked out — pending review',
+          subtitle: isLate
+            ? 'Your attendance is recorded. Your manager will see both the review note and late arrival.'
+            : 'Your attendance is recorded and waiting for manager review.',
+          checks,
+        })
+      } else {
+        setResult({
+          tone: 'bad',
+          title: 'Could not record attendance',
+          subtitle: 'Fix the item(s) below and try again.',
+          checks,
+        })
+      }
       setBioVer(null)
       setFaceCapture(null)
       await reload()
     } catch (e) {
-      setResult({ tone: 'bad', lines: [e instanceof Error ? e.message : 'Something went wrong'] })
+      setResult({ tone: 'bad', title: 'Could not record attendance', checks: [e instanceof Error ? e.message : 'Something went wrong'] })
     } finally {
       setBusy(false)
     }
@@ -1537,8 +1712,19 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
             </button>
 
             {result && (
-              <div className={`wk-result wk-result-${result.tone}`} role="status">
-                {result.lines.map((l, i) => <p key={i}>{l}</p>)}
+              <div className={`wk-check-card wk-check-${result.tone}`} role="status">
+                <div className="wk-check-head">
+                  {result.tone === 'ok' ? <CheckCircle2 size={18} /> : result.tone === 'warn' ? <Clock size={18} /> : <X size={18} />}
+                  <div>
+                    <b>{result.title}</b>
+                    {result.subtitle && <p>{result.subtitle}</p>}
+                  </div>
+                </div>
+                {result.checks.length > 0 && (
+                  <div className="wk-check-pills">
+                    {result.checks.map((c, i) => <span key={i} className="wk-check-pill">{c}</span>)}
+                  </div>
+                )}
               </div>
             )}
           </section>

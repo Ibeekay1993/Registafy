@@ -234,6 +234,12 @@ const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> 
   },
   assignments: (sql, o, p) => sql`select app.list_assignments(${o}::uuid, ${date(p.from)}::date, ${int(p.days ?? 7, 1, 31)}) as r`,
   attendance: (sql, o, p) => sql`select app.list_attendance(${o}::uuid, ${int(p.limit ?? 50, 1, 200)}, ${p.onlyReview === true}) as r`,
+  latenessReport: (sql, o, p) => {
+    const period = typeof p.period === 'string' && ['daily', 'monthly', 'quarterly', 'custom'].includes(p.period) ? p.period : 'daily'
+    const fromDate = typeof p.from === 'string' && DATE.test(p.from) ? p.from : null
+    const toDate = typeof p.to === 'string' && DATE.test(p.to) ? p.to : null
+    return sql`select app.lateness_report(${o}::uuid, ${period}, ${fromDate}::date, ${toDate}::date) as r`
+  },
   reviewEvent: (sql, o, p) => sql`select app.review_attendance_event(${o}::uuid, ${uuid(p.eventId)}::uuid, ${text(p.decision, 3, 30)}, ${text(p.reason, 3, 1000)}) as r`,
   earlyLeave: (sql, o) => sql`select app.list_early_leave(${o}::uuid) as r`,
   requestEarlyLeave: (sql, o, p) => sql`select app.request_early_leave(${o}::uuid, ${date(p.workDate)}::date, ${text(p.reason, 3, 500)}) as r`,
