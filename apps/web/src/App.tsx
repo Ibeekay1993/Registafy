@@ -37,22 +37,44 @@ const WorkspaceApp = lazy(preloadWorkspace)
 const ACCESS_CACHE_PREFIX = 'registafy_access_v1:'
 const ACCESS_CACHE_TTL_MS = 5 * 60 * 1000
 
-function readCachedAccess(orgId: string, path: string): { membership: Membership; email: string } | null {
+const ROLE_SEGMENT: Record<string, string> = {
+  owner: 'owner',
+  admin: 'admin',
+  hr_manager: 'hr',
+  supervisor: 'supervisor',
+  auditor: 'audit',
+  employee: 'employee',
+}
+
+function orgRolePath(slug: string, role: string, tab?: string): string {
+  const seg = ROLE_SEGMENT[role] || 'employee'
+  const base = `/o/${encodeURIComponent(slug)}/${seg}`
+  return tab ? `${base}?tab=${encodeURIComponent(tab)}` : base
+}
+
+function parseOrgRoute(pathname: string): { slug: string; roleSeg?: string } | null {
+  const parts = pathname.replace(/\/+$/, '').split('/').filter(Boolean)
+  if (parts[0] !== 'o' || !parts[1]) return null
+  return { slug: decodeURIComponent(parts[1]).toLowerCase(), roleSeg: parts[2]?.toLowerCase() }
+}
+
+function readCachedAccess(key: string): { membership: Membership; email: string } | null {
   try {
-    const raw = sessionStorage.getItem(ACCESS_CACHE_PREFIX + orgId)
+    const raw = sessionStorage.getItem(ACCESS_CACHE_PREFIX + key)
     if (!raw) return null
     const parsed = JSON.parse(raw) as { membership?: Membership; email?: string; ts?: number }
     if (!parsed.membership || !parsed.ts || Date.now() - parsed.ts > ACCESS_CACHE_TTL_MS) return null
-    if (parsed.membership.dashboardPath !== path) return null
     return { membership: parsed.membership, email: parsed.email || '' }
   } catch {
     return null
   }
 }
 
-function writeCachedAccess(orgId: string, membership: Membership, email: string) {
+function writeCachedAccess(membership: Membership, email: string) {
   try {
-    sessionStorage.setItem(ACCESS_CACHE_PREFIX + orgId, JSON.stringify({ membership, email, ts: Date.now() }))
+    const payload = JSON.stringify({ membership, email, ts: Date.now() })
+    sessionStorage.setItem(ACCESS_CACHE_PREFIX + membership.organization_id, payload)
+    if (membership.slug) sessionStorage.setItem(ACCESS_CACHE_PREFIX + `slug:${membership.slug.toLowerCase()}`, payload)
   } catch { /* ignore storage quota */ }
 }
 
@@ -84,6 +106,7 @@ type Page =
   | 'employee-invite-only'
   | 'accept-invite'
   | 'privacy'
+  | 'org-login'
   | 'dashboard'
 
 function resolvePage(pathname: string, hostname: string): Page {
@@ -95,6 +118,8 @@ function resolvePage(pathname: string, hostname: string): Page {
   if (path === '/employee/sign-up' || path === '/employee/signup' || path === '/sign-up' || path === '/signup') return 'employee-invite-only'
   if (path === '/workspace' || path === '/workspace/login') return 'workspace-login'
   if (path === '/employee' || path === '/employee/login') return 'employee-login'
+  const orgRoute = parseOrgRoute(path)
+  if (orgRoute) return orgRoute.roleSeg ? 'dashboard' : 'org-login'
   if (path === '/employee/home' || path.startsWith('/app/')) return 'dashboard'
   if (hostname.startsWith('employee.')) return 'employee-login'
   if (hostname.startsWith('app.')) return 'workspace-login'
@@ -1057,8 +1082,9 @@ function WorkspaceCreatePage() {
   )
 }
 
-function LoginPage({ portal }: { portal: Portal }) {
+function LoginPage({ portal, targetSlug }: { portal: Portal | 'any'; targetSlug?: string }) {
   const isEmployee = portal === 'employee'
+  const isAny = portal === 'any'
   const [session, setSession] = useState<AuthSession | null>(null)
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
@@ -1079,7 +1105,8 @@ function LoginPage({ portal }: { portal: Portal }) {
   const loadMemberships = async (token: string, expectedSubject: string) => {
     setMembershipLoading(true); setAccessError('')
     try {
-      const response = await fetch(`/api/portal-access?portal=${portal}`, {
+      const query = isAny ? '' : `?portal=${portal}`
+      const response = await fetch(`/api/portal-access${query}`, {
         headers: { Authorization: `Bearer ${token}` },
         credentials: 'omit',
         cache: 'no-store',
@@ -1107,7 +1134,16 @@ function LoginPage({ portal }: { portal: Portal }) {
       setServerVerified(true)
       setEmailVerified(result.emailVerified !== false)
       setPendingInvites(Number(result.pendingUnverifiedInvitations ?? 0))
-      setMemberships(Array.isArray(result.memberships) ? result.memberships : [])
+      const list = Array.isArray(result.memberships) ? result.memberships : []
+      setMemberships(list)
+      const matchSlug = targetSlug ? list.find(item => item.slug.toLowerCase() === targetSlug) : null
+      const single = !targetSlug && list.length === 1 && ['active', 'trial'].includes(list[0].organization_status) ? list[0] : null
+      const auto = matchSlug && ['active', 'trial'].includes(matchSlug.organization_status) ? matchSlug : single
+      if (auto && result.emailVerified !== false) {
+        writeCachedAccess(auto, '')
+        navigate(orgRolePath(auto.slug, auto.member_role))
+        return
+      }
     } catch {
       setMemberships([])
       setAccessError('Could not reach workspace access service.')
@@ -1239,7 +1275,17 @@ function LoginPage({ portal }: { portal: Portal }) {
         <section className="auth-card" aria-labelledby="login-title">
           <div className="auth-card-head">
             <span className="portal-row-icon">{isEmployee ? <CircleUserRound size={18} strokeWidth={1.6} /> : <Building2 size={18} strokeWidth={1.6} />}</span>
-            <h1 id="login-title">{session ? 'Select workspace' : isEmployee ? 'Employee sign in' : 'Organisation sign in'}</h1>
+            <h1 id="login-title">
+              {session
+                ? 'Select workspace'
+                : targetSlug
+                  ? `Sign in to ${targetSlug}`
+                  : isEmployee
+                    ? 'Employee sign in'
+                    : isAny
+                      ? 'Sign in'
+                      : 'Organisation sign in'}
+            </h1>
             <p className="muted">
               {session ? session.user.email || 'Signed in' : isEmployee ? 'Access shifts and attendance' : 'Manage staff, sites, and attendance'}
             </p>
@@ -1284,8 +1330,8 @@ function LoginPage({ portal }: { portal: Portal }) {
                       <a
                         className="membership-row"
                         key={item.organization_id}
-                        href={`${item.dashboardPath}?organizationId=${encodeURIComponent(item.organization_id)}`}
-                        onClick={e => { e.preventDefault(); navigate(`${item.dashboardPath}?organizationId=${encodeURIComponent(item.organization_id)}`) }}
+                        href={orgRolePath(item.slug, item.member_role)}
+                        onClick={e => { e.preventDefault(); navigate(orgRolePath(item.slug, item.member_role)) }}
                       >
                         <span>
                           <b>{item.display_name}</b>
@@ -1399,9 +1445,13 @@ function LoginPage({ portal }: { portal: Portal }) {
 
 function DashboardPage() {
   const path = window.location.pathname.replace(/\/+$/, '') || '/'
-  const organizationId = new URLSearchParams(window.location.search).get('organizationId') || ''
-  const isEmployeeRoute = path === '/employee/home'
-  const cached = useMemo(() => (organizationId ? readCachedAccess(organizationId, path) : null), [organizationId, path])
+  const search = new URLSearchParams(window.location.search)
+  const orgRoute = useMemo(() => parseOrgRoute(path), [path])
+  const urlOrgId = search.get('organizationId') || ''
+  const tabParam = search.get('tab') || ''
+  const isEmployeeRoute = path === '/employee/home' || orgRoute?.roleSeg === 'employee'
+  const cacheKeyId = orgRoute ? `slug:${orgRoute.slug}` : urlOrgId
+  const cached = useMemo(() => (cacheKeyId ? readCachedAccess(cacheKeyId) : null), [cacheKeyId])
   const [status, setStatus] = useState<'checking' | 'allowed' | 'denied'>(() => (cached ? 'allowed' : 'checking'))
   const [membership, setMembership] = useState<Membership | null>(() => cached?.membership ?? null)
   const [userEmail, setUserEmail] = useState(() => cached?.email ?? '')
@@ -1411,10 +1461,9 @@ function DashboardPage() {
 
   useEffect(() => {
     let active = true
-    // Preload workspace JS chunk IN PARALLEL with session + access check (kills the serial spinner waterfall).
     void preloadWorkspace()
     const verify = async () => {
-      if (!authClient || !organizationId) {
+      if (!authClient || (!urlOrgId && !orgRoute?.slug)) {
         if (active) { setStatus('denied'); setMessage('Select an organisation to continue.') }
         return
       }
@@ -1423,22 +1472,38 @@ function DashboardPage() {
         const sess = sessionResult.data?.session
         const accessToken = sess?.access_token
         const user = sess?.user
-        if (!accessToken || !user) throw new Error('Sign in required.')
+        if (!accessToken || !user) {
+          if (orgRoute?.slug) {
+            navigate(`/o/${encodeURIComponent(orgRoute.slug)}`)
+            return
+          }
+          throw new Error('Sign in required.')
+        }
         const portal = isEmployeeRoute ? 'employee' : 'workspace'
         if (active && cached) setToken(accessToken)
-        const accessResponse = await fetch(`/api/portal-access?portal=${portal}&organizationId=${encodeURIComponent(organizationId)}`, {
+        const qs = urlOrgId
+          ? `portal=${portal}&organizationId=${encodeURIComponent(urlOrgId)}`
+          : `portal=${portal}`
+        const accessResponse = await fetch(`/api/portal-access?${qs}`, {
           headers: { Authorization: `Bearer ${accessToken}` }, cache: 'no-store',
         })
         if (!accessResponse.ok) throw new Error('No active membership for this organisation.')
         const access = await accessResponse.json() as { subject?: string; memberships?: Membership[] }
         if (access.subject && access.subject !== user.id) throw new Error('Identity mismatch.')
-        const matched = access.memberships?.find(item => item.organization_id === organizationId && item.dashboardPath === path)
+        const matched = orgRoute?.slug
+          ? access.memberships?.find(item => item.slug.toLowerCase() === orgRoute.slug && (ROLE_SEGMENT[item.member_role] || 'employee') === orgRoute.roleSeg)
+            || access.memberships?.find(item => item.slug.toLowerCase() === orgRoute.slug)
+          : access.memberships?.find(item => item.organization_id === urlOrgId && item.dashboardPath === path)
         if (!matched) throw new Error('Your role does not permit access to this route.')
         if (matched.organization_status === 'suspended' || matched.organization_status === 'closed') throw new Error('Workspace unavailable.')
         if (!['active', 'trial'].includes(matched.organization_status) && matched.member_role !== 'owner') {
           throw new Error('Workspace is pending activation by the owner.')
         }
-        writeCachedAccess(organizationId, matched, user.email || '')
+        writeCachedAccess(matched, user.email || '')
+        const cleanUrl = orgRolePath(matched.slug, matched.member_role, tabParam || undefined)
+        if (window.location.pathname + window.location.search !== cleanUrl) {
+          window.history.replaceState({}, '', cleanUrl)
+        }
         if (active) {
           setMembership(matched)
           setToken(accessToken)
@@ -1452,13 +1517,16 @@ function DashboardPage() {
     }
     void verify()
     return () => { active = false }
-  }, [organizationId, path, isEmployeeRoute, cached])
+  }, [urlOrgId, orgRoute, path, isEmployeeRoute, cached, tabParam])
 
   const signOut = async () => {
     if (!authClient) return
     setBusy(true)
     clearCachedAccess()
-    try { await authClient.signOut(); navigate(isEmployeeRoute ? '/employee' : '/workspace') }
+    const target = orgRoute?.slug
+      ? `/o/${encodeURIComponent(orgRoute.slug)}`
+      : isEmployeeRoute ? '/employee' : '/workspace'
+    try { await authClient.signOut(); navigate(target) }
     finally { setBusy(false) }
   }
 
@@ -1467,7 +1535,8 @@ function DashboardPage() {
       <Suspense fallback={<FullPageLoader label="Opening Registafy" />}>
         <WorkspaceApp
           token={token}
-          organizationId={organizationId}
+          organizationId={membership.organization_id}
+          orgSlug={membership.slug}
           role={membership.member_role as Role}
           orgName={membership.display_name}
           email={userEmail}
@@ -1516,6 +1585,10 @@ export default function App() {
   if (page === 'workspace-signup') return <OrgSignUpPage />
   if (page === 'workspace-login') return <LoginPage portal="workspace" />
   if (page === 'employee-login') return <LoginPage portal="employee" />
+  if (page === 'org-login') {
+    const slug = parseOrgRoute(window.location.pathname)?.slug
+    return <LoginPage portal="any" targetSlug={slug} />
+  }
   if (page === 'dashboard') return <DashboardPage />
   return <HomePage />
 }

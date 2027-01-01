@@ -60,9 +60,9 @@ export function InstallAppButton({ className = '' }: { className?: string }) {
 
   return (
     <>
-      <button type="button" className={`wk-install-btn ${className}`.trim()} onClick={() => void handleClick()}>
-        <Download size={14} strokeWidth={1.9} />
-        <span>Install App</span>
+      <button type="button" className={`wk-install-btn ${className}`.trim()} onClick={() => void handleClick()} title="Install Registafy app">
+        <Download size={13} strokeWidth={1.9} />
+        <span>Install</span>
       </button>
 
       {showGuide && (

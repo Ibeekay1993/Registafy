@@ -205,9 +205,18 @@ function Msg({ msg }: { msg: { ok: boolean; text: string } | null }) {
 }
 
 /* ---------------- Overview ---------------- */
-function Overview({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
+function Overview({ ctx, go, orgSlug }: { ctx: Ctx; go: (p: PageId) => void; orgSlug?: string }) {
   const { data, error, loading, reload } = useLoad(ctx, 'overview')
   const act = useAction(ctx, reload)
+  const [copiedLink, setCopiedLink] = useState(false)
+  const slug = orgSlug || data?.organization?.slug || ''
+  const companyUrl = slug ? `${window.location.origin}/o/${slug}` : ''
+  const copyCompanyUrl = async () => {
+    if (!companyUrl) return
+    try { await navigator.clipboard.writeText(companyUrl) } catch { /* ignore */ }
+    setCopiedLink(true)
+    window.setTimeout(() => setCopiedLink(false), 2000)
+  }
   const c = data?.counts ?? {}
   const stats: [string, number, PageId | null][] = [
     ['Active staff', c.employees_active, 'people'],
@@ -276,6 +285,14 @@ function Overview({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
             >
               <div className="wk-list-rows">
                 <div className="wk-list-row"><span>Organisation</span><b>{data.organization.name}</b></div>
+                {companyUrl && (
+                  <div className="wk-list-row">
+                    <span>Company link</span>
+                    <button type="button" className="wk-row-link mono" style={{ fontSize: 12 }} onClick={() => void copyCompanyUrl()}>
+                      {copiedLink ? 'Copied' : `/o/${slug}`}
+                    </button>
+                  </div>
+                )}
                 <div className="wk-list-row"><span>Plan</span><span className="wk-chip wk-ok">Free</span></div>
                 <div className="wk-list-row"><span>Role</span><b>{ROLE_NAME[ctx.role]}</b></div>
                 <div className="wk-list-row"><span>Status</span><Chip value={data.organization.status} /></div>
@@ -1652,6 +1669,7 @@ function Plans({ orgName }: { orgName: string }) {
 export function WorkspaceApp({
   token,
   organizationId,
+  orgSlug,
   role,
   orgName,
   email,
@@ -1660,6 +1678,7 @@ export function WorkspaceApp({
 }: {
   token: string
   organizationId: string
+  orgSlug?: string
   role: Role
   orgName: string
   email: string
@@ -1753,13 +1772,17 @@ export function WorkspaceApp({
           })}
         </nav>
         <div className="wk-me">
-          <b>{orgName}</b>
-          <span>{ROLE_NAME[role]}</span>
-          <small>{email}</small>
-          <InstallAppButton />
-          <button onClick={() => { clearOrgCache(organizationId); onSignOut() }} disabled={busy}>
-            <LogOut size={14} /> Sign out
-          </button>
+          <div className="wk-me-head">
+            <b>{orgName}</b>
+            <span>· {ROLE_NAME[role]}</span>
+          </div>
+          <small title={email}>{email}</small>
+          <div className="wk-me-actions">
+            <InstallAppButton />
+            <button type="button" onClick={() => { clearOrgCache(organizationId); onSignOut() }} disabled={busy}>
+              <LogOut size={13} /> Sign out
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -1769,7 +1792,7 @@ export function WorkspaceApp({
           <span className="wk-page-meta">{orgName} · {ROLE_NAME[role]}</span>
         </header>
 
-        {page === 'overview' && <Overview ctx={ctx} go={go} />}
+        {page === 'overview' && <Overview ctx={ctx} go={go} orgSlug={orgSlug} />}
         {page === 'people' && <People ctx={ctx} />}
         {page === 'devices' && <Devices ctx={ctx} />}
         {page === 'sites' && <Sites ctx={ctx} />}
