@@ -289,11 +289,29 @@ function Overview({ ctx, go, orgSlug }: { ctx: Ctx; go: (p: PageId) => void; org
           </div>
 
           <div className="wk-split">
+            <Card title="Operations">
+              <div className="wk-list-rows">
+                {secondary.map(([label, n, page]) => (
+                  <div className="wk-list-row" key={label}>
+                    <span>{label}</span>
+                    <button
+                      type="button"
+                      className="wk-row-link"
+                      disabled={!page || !NAV[ctx.role].includes(page)}
+                      onClick={() => page && go(page)}
+                    >
+                      {n ?? 0}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </Card>
+
             <Card
               title="Workspace"
               action={NAV[ctx.role].includes('plans') ? (
                 <button type="button" className="wk-btn wk-ghost wk-small" onClick={() => go('plans')}>
-                  Upgrade plan
+                  Plans
                 </button>
               ) : undefined}
             >
@@ -311,24 +329,6 @@ function Overview({ ctx, go, orgSlug }: { ctx: Ctx; go: (p: PageId) => void; org
                 <div className="wk-list-row"><span>Role</span><b>{ROLE_NAME[ctx.role]}</b></div>
                 <div className="wk-list-row"><span>Status</span><Chip value={data.organization.status} /></div>
                 <div className="wk-list-row"><span>Timezone</span><b className="mono">{data.organization.timezone}</b></div>
-              </div>
-            </Card>
-
-            <Card title="Operations">
-              <div className="wk-list-rows">
-                {secondary.map(([label, n, page]) => (
-                  <div className="wk-list-row" key={label}>
-                    <span>{label}</span>
-                    <button
-                      type="button"
-                      className="wk-row-link"
-                      disabled={!page || !NAV[ctx.role].includes(page)}
-                      onClick={() => page && go(page)}
-                    >
-                      {n ?? 0}
-                    </button>
-                  </div>
-                ))}
               </div>
             </Card>
           </div>
@@ -2161,7 +2161,12 @@ export function WorkspaceApp({
     const url = new URL(window.location.href)
     url.searchParams.set('tab', next)
     window.history.replaceState({}, '', url.pathname + url.search)
+    window.scrollTo({ top: 0, behavior: 'instant' })
   }
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' })
+  }, [page])
 
   useEffect(() => {
     const onPop = () => {
@@ -2206,6 +2211,7 @@ export function WorkspaceApp({
         </button>
       </header>
 
+      {menuOpen && <div className="wk-side-backdrop" aria-hidden="true" onClick={() => setMenuOpen(false)} />}
       <aside className={`wk-side ${menuOpen ? 'open' : ''}`}>
         <div className="wk-brand">
           <svg width="30" height="30" viewBox="0 0 512 512" aria-hidden="true">
