@@ -122,8 +122,12 @@ export default async function handler(request: Request): Promise<Response> {
             }
           }
         }
-      } catch {
-        // Older schema without migration 031: continue gracefully to core check.
+      } catch (policyErr) {
+        const pgCode = typeof policyErr === 'object' && policyErr !== null && 'code' in policyErr ? String(policyErr.code) : ''
+        // Only skip when migration 031 isn't installed yet; fail closed on all other errors.
+        if (pgCode !== '42883' && pgCode !== '42P01' && pgCode !== '3F000') {
+          return json({ ok: false, error: 'Could not verify check-in security rules. Please try again.' }, 503)
+        }
       }
     }
 

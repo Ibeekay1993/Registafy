@@ -1940,6 +1940,7 @@ function HistoryPage({ ctx }: { ctx: Ctx }) {
 
 /* ---------------- Plans ---------------- */
 function Plans({ orgName }: { orgName: string }) {
+  const supportEmail = (import.meta.env.VITE_SUPPORT_EMAIL as string | undefined)?.trim() || ''
   const tiers = [
     {
       name: 'Free',
@@ -1964,7 +1965,7 @@ function Plans({ orgName }: { orgName: string }) {
         'Supervisor scoping by site & team',
         'Scheduled payroll-ready exports',
       ],
-      cta: `mailto:support@registafy.io?subject=${encodeURIComponent(`Upgrade inquiry for ${orgName} — Growth plan`)}`,
+      cta: supportEmail ? `mailto:${supportEmail}?subject=${encodeURIComponent(`Upgrade inquiry for ${orgName} — Growth plan`)}` : null,
     },
     {
       name: 'Enterprise',
@@ -1976,7 +1977,7 @@ function Plans({ orgName }: { orgName: string }) {
         'Dedicated data-retention policies',
         'Priority support & onboarding',
       ],
-      cta: `mailto:support@registafy.io?subject=${encodeURIComponent(`Upgrade inquiry for ${orgName} — Enterprise plan`)}`,
+      cta: supportEmail ? `mailto:${supportEmail}?subject=${encodeURIComponent(`Upgrade inquiry for ${orgName} — Enterprise plan`)}` : null,
     },
   ]
 
@@ -1999,7 +2000,9 @@ function Plans({ orgName }: { orgName: string }) {
               Request upgrade
             </a>
           ) : (
-            <button type="button" className="wk-btn wk-ghost" disabled style={{ width: '100%' }}>Active</button>
+            <button type="button" className="wk-btn wk-ghost" disabled style={{ width: '100%' }}>
+              {tier.tag === 'Current plan' ? 'Active' : 'Coming soon'}
+            </button>
           )}
         </section>
       ))}

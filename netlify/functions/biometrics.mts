@@ -25,11 +25,24 @@ function sha256(buf: Buffer | string): Buffer {
 
 function resolveRp(request: Request): { rpId: string; expectedOrigin: string } {
   const url = new URL(request.url)
-  const originHeader = request.headers.get('origin')
+  const originHeader = request.headers.get('origin')?.trim()
   const envOrigin = process.env.REGISTAFY_WEBAUTHN_ORIGIN?.trim()
+    || process.env.REGISTAFY_APP_URL?.trim()
+    || process.env.URL?.trim()
   const envRpId = process.env.REGISTAFY_WEBAUTHN_RP_ID?.trim()
 
-  const expectedOrigin = envOrigin || originHeader || url.origin
+  // Never trust an arbitrary Origin header; only accept localhost during non-production dev.
+  let expectedOrigin = envOrigin || url.origin
+  if (!envOrigin && originHeader && process.env.CONTEXT !== 'production') {
+    try {
+      const parsed = new URL(originHeader)
+      if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+        expectedOrigin = parsed.origin
+      }
+    } catch { /* ignore invalid origin */ }
+  }
+  try { expectedOrigin = new URL(expectedOrigin).origin } catch { expectedOrigin = url.origin }
+
   let rpId = envRpId
   if (!rpId) {
     try {

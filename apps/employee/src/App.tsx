@@ -1,6 +1,6 @@
 import { ArrowRight, CircleUserRound, Fingerprint } from 'lucide-react'
 
-const portalUrl = (import.meta.env.VITE_PORTAL_URL?.trim() || 'https://registafy.netlify.app').replace(/\/+$/, '')
+const portalUrl = (import.meta.env.VITE_PORTAL_URL?.trim() || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '')
 
 export default function App() {
   return (

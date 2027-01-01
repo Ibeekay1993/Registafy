@@ -53,14 +53,31 @@ async function attachUniqueInviteCode(sql: Sql, subject: string, orgId: string, 
   return null
 }
 
+function resolveCanonicalOrigin(request: Request): string {
+  const reqUrl = new URL(request.url)
+  const candidates = [
+    process.env.REGISTAFY_APP_URL?.trim(),
+    process.env.URL?.trim(),
+    reqUrl.origin,
+  ]
+  for (const raw of candidates) {
+    if (!raw) continue
+    try {
+      const parsed = new URL(raw)
+      if (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))) {
+        return parsed.origin
+      }
+    } catch { /* try next candidate */ }
+  }
+  return reqUrl.origin
+}
+
 function buildInviteUrl(request: Request, rawToken: string): string {
-  const origin = request.headers.get('origin') || new URL(request.url).origin
-  return `${origin.replace(/\/+$/, '')}/accept-invite?token=${encodeURIComponent(rawToken)}`
+  return `${resolveCanonicalOrigin(request)}/accept-invite?token=${encodeURIComponent(rawToken)}`
 }
 
 function buildJoinUrl(request: Request): string {
-  const origin = request.headers.get('origin') || new URL(request.url).origin
-  return `${origin.replace(/\/+$/, '')}/join`
+  return `${resolveCanonicalOrigin(request)}/join`
 }
 
 async function getInviteEmailContext(sql: Sql, tokenHash: string): Promise<{ orgName?: string; firstName?: string; lastName?: string }> {
@@ -99,8 +116,8 @@ async function trySendInviteEmail(input: {
   const firstName = input.name?.trim().split(/\s+/)[0] || ''
   const greeting = firstName ? `Hi ${firstName},` : 'Hello,'
   const subject = input.orgName ? `You're invited to join ${orgLabel} on Registafy` : 'Your Registafy invitation'
-  const appOrigin = (input.origin || 'https://registafy.netlify.app').replace(/\/+$/, '')
-  const logoUrl = `${appOrigin}/icon-192.png`
+  const appOrigin = (input.origin || '').replace(/\/+$/, '')
+  const logoUrl = appOrigin ? `${appOrigin}/icon-192.png` : ''
   const textBody = `${greeting}\n\n${orgLabel} has invited you to join their workspace on Registafy as ${roleTitle}.\n\nClick the link below to accept your invitation and create your password:\n${input.inviteUrl}\n\nThis invitation is locked to ${input.to}, can be used once, and expires in 7 days.`
 
   const htmlBody = `<!doctype html>
@@ -116,7 +133,7 @@ async function trySendInviteEmail(input: {
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
                 <tr>
                   <td valign="middle" width="36">
-                    <img src="${escapeHtml(logoUrl)}" width="28" height="28" alt="Registafy" style="display:block;border-radius:7px;border:0">
+                    ${logoUrl ? `<img src="${escapeHtml(logoUrl)}" width="28" height="28" alt="Registafy" style="display:block;border-radius:7px;border:0">` : ''}
                   </td>
                   <td valign="middle" style="font-size:17px;font-weight:700;letter-spacing:-0.02em;color:#0f172a">Registafy</td>
                   <td valign="middle" align="right">
@@ -187,6 +204,7 @@ async function trySendInviteEmail(input: {
       return res.ok
     } catch { return false }
   }
+  // Prefer standard RESEND_API_KEY; fall back to existing Netlify secret alias registafy_key if set.
   const resendKey = process.env.RESEND_API_KEY?.trim() || process.env.registafy_key?.trim()
   if (resendKey && fromEmail) {
     try {
@@ -334,7 +352,7 @@ export default async function handler(request: Request): Promise<Response> {
           inviteUrl,
           joinUrl,
           inviteCode,
-          origin: request.headers.get('origin') || new URL(request.url).origin,
+          origin: resolveCanonicalOrigin(request),
         })
         if (emailSent) {
           await sql.transaction([
@@ -392,7 +410,7 @@ export default async function handler(request: Request): Promise<Response> {
           inviteUrl,
           joinUrl,
           inviteCode,
-          origin: request.headers.get('origin') || new URL(request.url).origin,
+          origin: resolveCanonicalOrigin(request),
         })
         if (emailSent) {
           await sql.transaction([
@@ -450,7 +468,7 @@ export default async function handler(request: Request): Promise<Response> {
           inviteUrl,
           joinUrl,
           inviteCode,
-          origin: request.headers.get('origin') || new URL(request.url).origin,
+          origin: resolveCanonicalOrigin(request),
         })
         : false
       if (emailSent) {
