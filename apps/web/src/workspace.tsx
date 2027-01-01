@@ -1558,6 +1558,47 @@ function Attendance({ ctx, onlyReview }: { ctx: Ctx; onlyReview: boolean }) {
           <State loading={loading} error={error} />
           <Msg msg={act.msg} />
           {data && (data.length ? (
+            onlyReview ? (
+              <div className="wk-review-list">
+                {data.map(r => (
+                  <article className="wk-review-item" key={r.id}>
+                    <div className="wk-review-head">
+                      <div>
+                        <b>{r.employee}</b>
+                        <small className="mono">{r.employee_number} · {fmt(r.at)}</small>
+                      </div>
+                      <div className="wk-proof-tags">
+                        <span className="wk-chip wk-neutral cap">{String(r.event_type).replace(/_/g, ' ')}</span>
+                        <Chip value={r.status} />
+                      </div>
+                    </div>
+                    <div className="wk-proof-tags">
+                      {r.biometric_verified && <span className="wk-chip wk-ok"><Fingerprint size={12} /> Biometric</span>}
+                      {r.face_capture_sha256 && <span className="wk-chip wk-neutral"><Camera size={12} /> Photo</span>}
+                      {r.distance_m ? <span className="wk-chip wk-neutral mono">{r.distance_m} m</span> : null}
+                    </div>
+                    <p className="wk-hint" style={{ margin: 0 }}>
+                      {reasonText(r.reason_codes).join(' · ')}
+                      {r.review_reason ? ` — ${r.review_reason}` : ''}
+                    </p>
+                    {canReview && (
+                      <div className="wk-review-actions">
+                        <input
+                          aria-label="Decision reason"
+                          placeholder="Reason (min 3 characters)"
+                          value={reason[r.id] ?? ''}
+                          onChange={e => setReason({ ...reason, [r.id]: e.target.value })}
+                        />
+                        <div className="wk-btn-row">
+                          <button className="wk-btn wk-small" disabled={act.busy || (reason[r.id] ?? '').trim().length < 3} onClick={() => void act.run('reviewEvent', { eventId: r.id, decision: 'accepted', reason: reason[r.id] }, 'Accepted')}>Accept</button>
+                          <button className="wk-btn wk-ghost wk-small" disabled={act.busy || (reason[r.id] ?? '').trim().length < 3} onClick={() => void act.run('reviewEvent', { eventId: r.id, decision: 'rejected', reason: reason[r.id] }, 'Rejected')}>Reject</button>
+                        </div>
+                      </div>
+                    )}
+                  </article>
+                ))}
+              </div>
+            ) : (
             <div className="wk-scroll">
               <table className="wk-table">
                 <thead>
@@ -1568,7 +1609,6 @@ function Attendance({ ctx, onlyReview }: { ctx: Ctx; onlyReview: boolean }) {
                     <th>Status</th>
                     <th>Proof</th>
                     <th>Notes</th>
-                    {onlyReview && canReview && <th>Decision</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -1589,25 +1629,12 @@ function Attendance({ ctx, onlyReview }: { ctx: Ctx; onlyReview: boolean }) {
                         {r.distance_m ? ` (${r.distance_m} m)` : ''}
                         {r.review_reason ? ` — ${r.review_reason}` : ''}
                       </td>
-                      {onlyReview && canReview && (
-                        <td className="wk-decide">
-                          <input
-                            aria-label="Reason"
-                            placeholder="Reason"
-                            value={reason[r.id] ?? ''}
-                            onChange={e => setReason({ ...reason, [r.id]: e.target.value })}
-                          />
-                          <div className="wk-btn-row">
-                            <button className="wk-btn wk-small" disabled={act.busy || (reason[r.id] ?? '').trim().length < 3} onClick={() => void act.run('reviewEvent', { eventId: r.id, decision: 'accepted', reason: reason[r.id] }, 'Accepted')}>Accept</button>
-                            <button className="wk-btn wk-ghost wk-small" disabled={act.busy || (reason[r.id] ?? '').trim().length < 3} onClick={() => void act.run('reviewEvent', { eventId: r.id, decision: 'rejected', reason: reason[r.id] }, 'Rejected')}>Reject</button>
-                          </div>
-                        </td>
-                      )}
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+            )
           ) : <Empty text={onlyReview ? 'Nothing waiting for review' : 'No attendance events yet'} />)}
         </Card>
       )}

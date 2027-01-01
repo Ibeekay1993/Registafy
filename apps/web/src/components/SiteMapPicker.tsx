@@ -237,16 +237,40 @@ export function SiteMapPicker({
     }
     stopWatch()
     setLocating(true)
-    setPinSource({ tone: 'ok', label: 'Waiting for satellite GPS lock… (up to 10s)' })
+    setPinSource({ tone: 'ok', label: 'Acquiring satellite GPS… (up to 20s, keep outdoors or near a window)' })
 
     let bestAcc = Infinity
     let bestCoords: { lat: number; lng: number } | null = null
     const map = mapRef.current
 
+    const panNetworkFallback = () => {
+      if (!navigator.geolocation) return
+      navigator.geolocation.getCurrentPosition(
+        pos => {
+          const acc = Math.round(pos.coords.accuracy || 0)
+          const fmt = acc >= 1000 ? `±${(acc / 1000).toFixed(1)} km` : `±${acc} m`
+          if (mapRef.current && acc <= 50000) {
+            mapRef.current.setView([pos.coords.latitude, pos.coords.longitude], acc <= 200 ? 17 : 14, { animate: true })
+          }
+          setPinSource({
+            tone: 'warn',
+            label: `Only approximate network location (${fmt}) is available indoors — pin not saved. Step near a window/gate for satellite GPS, or switch to Satellite and drag the blue pin onto your roof.`,
+          })
+        },
+        () => {
+          setPinSource({
+            tone: 'warn',
+            label: 'No GPS signal received. Make sure device Location is turned ON, step outdoors/near a window, or switch to Satellite and drag the blue pin to your roof.',
+          })
+        },
+        { enableHighAccuracy: false, timeout: 6000, maximumAge: 60000 },
+      )
+    }
+
     const finalize = (finalAcc: number) => {
       stopWatch()
       if (!Number.isFinite(finalAcc) || !bestCoords) {
-        setPinSource({ tone: 'warn', label: 'Could not get a GPS fix. Turn on device Location or drag the pin on Satellite.' })
+        panNetworkFallback()
         return
       }
       const fmtAcc = finalAcc >= 1000 ? `±${(finalAcc / 1000).toFixed(1)} km` : `±${Math.round(finalAcc)} m`
@@ -257,9 +281,10 @@ export function SiteMapPicker({
         })
       } else {
         if (accCircleRef.current) { accCircleRef.current.remove(); accCircleRef.current = null }
+        if (mapRef.current) mapRef.current.setView([bestCoords.lat, bestCoords.lng], finalAcc <= 200 ? 17 : 14, { animate: true })
         setPinSource({
           tone: 'warn',
-          label: `Blocked weak network location (${fmtAcc}). Stand outdoors with a phone & tap My GPS, or switch to Satellite and drag the pin to your roof.`,
+          label: `Blocked weak network location (${fmtAcc}) — pin not saved. Stand outdoors with a phone & tap My GPS, or switch to Satellite and drag the blue pin onto your roof.`,
         })
       }
     }
@@ -290,25 +315,26 @@ export function SiteMapPicker({
                 fillOpacity: 0.08,
               }).addTo(map)
             }
-            setPinSource({ tone: 'warn', label: `Weak signal (${fmtAcc}) — waiting for satellite GPS…` })
+            setPinSource({ tone: 'warn', label: `Weak signal (${fmtAcc}) — still looking for satellite GPS…` })
           }
         }
       },
       err => {
         stopWatch()
-        setPinSource(null)
         if (err.code === err.PERMISSION_DENIED) {
+          setPinSource(null)
           setSearchError('Location permission denied. Enable Location in your browser/phone settings and retry.')
         } else if (err.code === err.TIMEOUT) {
-          setSearchError('GPS timed out. Step near a window/gate on your phone, or drag the pin on Satellite.')
+          panNetworkFallback()
         } else {
-          setSearchError('Location unavailable. Search your street or drag the pin on Satellite.')
+          setPinSource(null)
+          setSearchError('Location unavailable. Search your street or switch to Satellite and drag the pin to your roof.')
         }
       },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 },
+      { enableHighAccuracy: true, timeout: 18000, maximumAge: 0 },
     )
 
-    timerRef.current = window.setTimeout(() => finalize(bestAcc), 10000)
+    timerRef.current = window.setTimeout(() => finalize(bestAcc), 20000)
   }
 
   return (
