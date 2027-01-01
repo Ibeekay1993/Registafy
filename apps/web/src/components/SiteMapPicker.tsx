@@ -111,6 +111,8 @@ function timezoneToCountry(tz?: string): string {
 }
 
 export function SiteMapPicker({
+  token,
+  organizationId,
   latitude,
   longitude,
   radius,
@@ -118,6 +120,8 @@ export function SiteMapPicker({
   timezone,
   onPick,
 }: {
+  token?: string
+  organizationId?: string
   latitude: string
   longitude: string
   radius: number
@@ -283,17 +287,40 @@ export function SiteMapPicker({
 
   const parseCoordinatesOrMapsLink = (input: string): { lat: number; lng: number } | null => {
     const s = input.trim()
-    const pin3d = s.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/)
+    let decoded = s
+    try { decoded = decodeURIComponent(s) } catch { /* keep raw */ }
+    const pin3d = decoded.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/)
     if (pin3d) return { lat: Number(pin3d[1]), lng: Number(pin3d[2]) }
-    const atMatch = s.match(/(?:@|[?&](?:q|ll|destination)=)(-?\d{1,2}\.\d+)[,\s]+(-?\d{1,3}\.\d+)/)
+    const atMatch = decoded.match(/(?:@|[?&](?:q|query|ll|center|destination|markers)=(?:loc:)?)(-?\d{1,2}\.\d+)[,\s+|]+(-?\d{1,3}\.\d+)/)
     if (atMatch) return { lat: Number(atMatch[1]), lng: Number(atMatch[2]) }
-    const raw = s.match(/^(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)$/)
+    const pathMatch = decoded.match(/\/maps\/(?:search|place)\/(-?\d{1,2}\.\d+)[,\s+|]+(-?\d{1,3}\.\d+)/)
+    if (pathMatch) return { lat: Number(pathMatch[1]), lng: Number(pathMatch[2]) }
+    const raw = decoded.match(/^(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)$/)
     if (raw) {
       const lat = Number(raw[1])
       const lng = Number(raw[2])
       if (lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) return { lat, lng }
     }
     return null
+  }
+
+  const extractMapsUrl = (input: string): string | null => {
+    const m = input.match(/https:\/\/(?:maps\.app\.goo\.gl\/[^\s]+|goo\.gl\/maps\/[^\s]+|(?:www\.|maps\.)?google\.com(?:\.ng)?\/maps[^\s]*)/i)
+    return m ? m[0].replace(/[),.;!]+$/, '') : null
+  }
+
+  const resolveShortMapsLink = async (url: string): Promise<{ lat: number | null; lng: number | null; plusCode?: string | null } | null> => {
+    if (!token || !organizationId) return null
+    const res = await fetch('/api/workspace', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ organizationId, action: 'resolveMapLink', params: { url } }),
+    })
+    const body = await res.json().catch(() => ({})) as { ok?: boolean; error?: string; data?: { lat: number | null; lng: number | null; plusCode?: string | null } }
+    if (!res.ok || !body.ok || !body.data) {
+      throw new Error(body.error || 'Could not open that Google Maps link.')
+    }
+    return body.data
   }
 
   const geocodeText = async (text: string): Promise<GeoResult[]> => {
@@ -336,23 +363,61 @@ export function SiteMapPicker({
     return []
   }
 
-  const searchAddress = async () => {
-    const q = query.trim()
+  const searchAddress = async (overrideQuery?: string) => {
+    const q = (overrideQuery ?? query).trim()
     if (q.length < 3) return
     setSearchError(''); setResults([])
 
-    // 1. Exact pasted coordinates or Google Maps link (highest accuracy)
+    // 1. Exact pasted coordinates or full Google Maps link (highest accuracy, instant)
     const parsed = parseCoordinatesOrMapsLink(q)
     if (parsed) {
       stopWatch()
       applyPin(parsed.lat, parsed.lng, {
-        source: { tone: 'ok', label: 'Exact coordinates pinned (~1 m accuracy).' },
+        source: { tone: 'ok', label: 'Exact location pinned from Google Maps (~1 m accuracy).' },
         zoom: 19,
       })
       return
     }
 
-    // 2. Google Plus Code (e.g. "XXXX+XXX, Area, City" or full 8-char code)
+    // 2. Short Google Maps share link (https://maps.app.goo.gl/... or goo.gl/maps/...)
+    const mapsUrl = extractMapsUrl(q)
+    if (mapsUrl) {
+      stopWatch()
+      setSearching(true)
+      setPinSource({ tone: 'ok', label: 'Reading Google Maps share link…' })
+      try {
+        const resolved = await resolveShortMapsLink(mapsUrl)
+        if (resolved && resolved.lat !== null && resolved.lng !== null) {
+          applyPin(resolved.lat, resolved.lng, {
+            source: { tone: 'ok', label: 'Pinned straight from Google Maps share link! Drag if needed.' },
+            zoom: 19,
+          })
+          return
+        }
+        if (resolved?.plusCode) {
+          const refLat = hasCoords ? parsedLat : mapRef.current?.getCenter().lat ?? VIEW_LAT
+          const refLng = hasCoords ? parsedLng : mapRef.current?.getCenter().lng ?? VIEW_LNG
+          const decoded = decodePlusCode(resolved.plusCode, refLat, refLng)
+          if (decoded) {
+            applyPin(decoded.lat, decoded.lng, {
+              source: { tone: 'ok', label: `Pinned from Google Plus Code (${resolved.plusCode})!` },
+              zoom: 19,
+            })
+            return
+          }
+        }
+        setPinSource(null)
+        setSearchError('Could not read coordinates from that link. Try copying the lat, lng or Plus Code from Google Maps.')
+      } catch (err) {
+        setPinSource(null)
+        setSearchError(err instanceof Error ? err.message : 'Could not open that Google Maps link.')
+      } finally {
+        setSearching(false)
+      }
+      return
+    }
+
+    // 3. Google Plus Code (e.g. "XXXX+XXX, Area, City" or full 8-char code)
     const plusMatch = q.match(PLUS_CODE_RE)
     if (plusMatch) {
       stopWatch()
@@ -373,7 +438,7 @@ export function SiteMapPicker({
         if (decoded) {
           applyPin(decoded.lat, decoded.lng, {
             ...(locality ? { address: locality.slice(0, 180) } : {}),
-            source: { tone: 'ok', label: `Google Plus Code ${plusMatch[0].toUpperCase()} decoded accurately!` },
+            source: { tone: 'ok', label: `Google Plus Code ${plusMatch[0].toUpperCase()} pinned accurately!` },
             zoom: 19,
           })
           return
@@ -383,12 +448,12 @@ export function SiteMapPicker({
       }
     }
 
-    // 3. Street / landmark search biased to the organisation's country
+    // 4. Street / landmark search biased to the organisation's country
     setSearching(true)
     try {
       const data = await geocodeText(q)
       if (data.length === 0) {
-        setSearchError('Not found on OpenStreetMap. Paste your Google Plus Code (e.g. XXXX+XXX, Area, City) or lat, lng from Google Maps — exact to ~1 meter.')
+        setSearchError('Not found on OpenStreetMap. Paste your Google Maps share link (maps.app.goo.gl/…), Plus Code, or lat, lng.')
       } else {
         setResults(data)
       }
@@ -405,104 +470,118 @@ export function SiteMapPicker({
     }
     stopWatch()
     setLocating(true)
-    setPinSource({ tone: 'ok', label: 'Acquiring satellite GPS… (up to 20s, keep outdoors or near a window)' })
+    setPinSource({ tone: 'ok', label: 'Finding your device location…' })
 
     let bestAcc = Infinity
     let bestCoords: { lat: number; lng: number } | null = null
-    const map = mapRef.current
+    let finished = false
 
-    const panNetworkFallback = () => {
-      if (!navigator.geolocation) return
-      navigator.geolocation.getCurrentPosition(
-        pos => {
-          const acc = Math.round(pos.coords.accuracy || 0)
-          const fmt = acc >= 1000 ? `±${(acc / 1000).toFixed(1)} km` : `±${acc} m`
-          if (mapRef.current && acc <= 50000) {
-            mapRef.current.setView([pos.coords.latitude, pos.coords.longitude], acc <= 200 ? 17 : 14, { animate: true })
-          }
-          setPinSource({
-            tone: 'warn',
-            label: `Only approximate network location (${fmt}) is available indoors — pin not saved. Paste your Google Plus Code or exact lat, lng from Google Maps, OR step outside & retry.`,
-          })
-        },
-        () => {
-          setPinSource({
-            tone: 'warn',
-            label: 'No GPS signal received. Paste your Google Plus Code or lat, lng from Google Maps for ~1 m accuracy.',
-          })
-        },
-        { enableHighAccuracy: false, timeout: 6000, maximumAge: 60000 },
-      )
+    const drawAccuracyHalo = (lat: number, lng: number, acc: number, isGood: boolean) => {
+      const map = mapRef.current
+      if (!map) return
+      if (accCircleRef.current) accCircleRef.current.remove()
+      accCircleRef.current = L.circle([lat, lng], {
+        radius: Math.min(Math.max(acc, 10), 5000),
+        color: isGood ? '#2563eb' : '#d97706',
+        weight: 1.5,
+        dashArray: isGood ? undefined : '4 4',
+        fillColor: isGood ? '#2563eb' : '#d97706',
+        fillOpacity: isGood ? 0.08 : 0.07,
+      }).addTo(map)
+    }
+
+    const handleReading = (pos: GeolocationPosition, source: 'fused' | 'gps') => {
+      if (finished) return
+      const acc = pos.coords.accuracy || 9999
+      const fmt = acc >= 1000 ? `±${(acc / 1000).toFixed(1)} km` : `±${Math.round(acc)} m`
+      const isBetter = acc < bestAcc
+      if (!isBetter) return
+      bestAcc = acc
+      bestCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude }
+
+      if (acc <= 120) {
+        // Show the real fused/GPS pin immediately (like Google Maps!) and keep refining quietly.
+        applyPin(bestCoords.lat, bestCoords.lng, {
+          source: {
+            tone: 'ok',
+            label: acc <= 25
+              ? `Location locked (${fmt}) — drag the blue dot onto your roof if needed.`
+              : `Located (${fmt}) — refining… Drag the blue dot onto your roof if needed.`,
+          },
+          zoom: acc <= 60 ? 19 : 18,
+          skipReverse: source === 'fused' && acc > 50,
+        })
+        if (acc > 25) drawAccuracyHalo(bestCoords.lat, bestCoords.lng, acc, true)
+        if (acc <= 25) finalize(acc)
+      } else {
+        // Coarse ISP/tower reading (> 120 m): pan near it for orientation, DO NOT save a wrong pin.
+        if (mapRef.current && acc <= 50000) {
+          mapRef.current.setView([bestCoords.lat, bestCoords.lng], acc <= 400 ? 17 : 14, { animate: true })
+        }
+        drawAccuracyHalo(bestCoords.lat, bestCoords.lng, acc, false)
+        setPinSource({
+          tone: 'warn',
+          label: `Approximate network location (${fmt}) — refining…`,
+        })
+      }
     }
 
     const finalize = (finalAcc: number) => {
+      if (finished) return
+      finished = true
       stopWatch()
       if (!Number.isFinite(finalAcc) || !bestCoords) {
-        panNetworkFallback()
+        setPinSource({
+          tone: 'warn',
+          label: 'Could not read your location. In Google Maps, tap Share → Copy and paste the link right into the box above.',
+        })
         return
       }
-      const fmtAcc = finalAcc >= 1000 ? `±${(finalAcc / 1000).toFixed(1)} km` : `±${Math.round(finalAcc)} m`
-      if (finalAcc <= 50) {
+      const fmt = finalAcc >= 1000 ? `±${(finalAcc / 1000).toFixed(1)} km` : `±${Math.round(finalAcc)} m`
+      if (finalAcc <= 120) {
+        if (accCircleRef.current) { accCircleRef.current.remove(); accCircleRef.current = null }
         applyPin(bestCoords.lat, bestCoords.lng, {
-          source: { tone: 'ok', label: `Satellite GPS locked (${fmtAcc})` },
+          source: { tone: 'ok', label: `Device location locked (${fmt}) — drag the blue dot onto your exact roof if needed.` },
           zoom: 19,
         })
       } else {
-        if (accCircleRef.current) { accCircleRef.current.remove(); accCircleRef.current = null }
-        if (mapRef.current) mapRef.current.setView([bestCoords.lat, bestCoords.lng], finalAcc <= 200 ? 17 : 14, { animate: true })
         setPinSource({
           tone: 'warn',
-          label: `Blocked weak network location (${fmtAcc}) — pin not saved. Paste your Google Plus Code or lat, lng from Google Maps, or stand outdoors on a phone & retry.`,
+          label: `Only approximate network location (${fmt}) was returned — pin not saved. In Google Maps, tap Share → Copy and paste the link above.`,
         })
       }
     }
 
-    watchIdRef.current = navigator.geolocation.watchPosition(
-      pos => {
-        const acc = pos.coords.accuracy || 9999
-        if (acc < bestAcc) {
-          bestAcc = acc
-          bestCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude }
-          const fmtAcc = acc >= 1000 ? `±${(acc / 1000).toFixed(1)} km` : `±${Math.round(acc)} m`
-          if (acc <= 50) {
-            applyPin(bestCoords.lat, bestCoords.lng, {
-              source: { tone: 'ok', label: `Satellite GPS (${fmtAcc}) — refining…` },
-              zoom: 19,
-              skipReverse: acc > 25,
-            })
-            if (acc <= 20) finalize(acc)
-          } else {
-            if (map) {
-              if (accCircleRef.current) accCircleRef.current.remove()
-              accCircleRef.current = L.circle([pos.coords.latitude, pos.coords.longitude], {
-                radius: Math.min(acc, 5000),
-                color: '#d97706',
-                weight: 1,
-                dashArray: '4 4',
-                fillColor: '#d97706',
-                fillOpacity: 0.08,
-              }).addTo(map)
-            }
-            setPinSource({ tone: 'warn', label: `Weak signal (${fmtAcc}) — still looking for satellite GPS…` })
-          }
-        }
-      },
-      err => {
-        stopWatch()
-        if (err.code === err.PERMISSION_DENIED) {
-          setPinSource(null)
-          setSearchError('Location permission denied. Enable Location in your settings, or paste your Google Plus Code / coordinates.')
-        } else if (err.code === err.TIMEOUT) {
-          panNetworkFallback()
-        } else {
-          setPinSource(null)
-          setSearchError('Location unavailable. Paste your Google Plus Code or lat, lng from Google Maps.')
-        }
-      },
-      { enableHighAccuracy: true, timeout: 18000, maximumAge: 0 },
+    // Stage 1: Instant cached/fused OS location (same fast path Google Maps uses on phones).
+    navigator.geolocation.getCurrentPosition(
+      pos => handleReading(pos, 'fused'),
+      () => { /* watchPosition will handle fallback/error */ },
+      { enableHighAccuracy: false, timeout: 5000, maximumAge: 60000 },
     )
 
-    timerRef.current = window.setTimeout(() => finalize(bestAcc), 20000)
+    // Stage 2: High-accuracy refinement stream (allows up to 15s cached OS fix so Edge mobile doesn't hang).
+    watchIdRef.current = navigator.geolocation.watchPosition(
+      pos => handleReading(pos, 'gps'),
+      err => {
+        if (finished) return
+        if (err.code === err.PERMISSION_DENIED) {
+          finished = true
+          stopWatch()
+          setPinSource(null)
+          setSearchError('Location permission denied. Enable Location in your browser settings, or paste a Google Maps share link.')
+        } else if (err.code === err.TIMEOUT && bestCoords) {
+          finalize(bestAcc)
+        } else if (!bestCoords) {
+          finished = true
+          stopWatch()
+          setPinSource(null)
+          setSearchError('Location unavailable. In Google Maps, tap Share → Copy and paste the link above.')
+        }
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 15000 },
+    )
+
+    timerRef.current = window.setTimeout(() => finalize(bestAcc), 12000)
   }
 
   return (
@@ -512,9 +591,15 @@ export function SiteMapPicker({
           <input
             value={query}
             onChange={e => setQuery(e.target.value)}
+            onPaste={e => {
+              const pasted = e.clipboardData.getData('text').trim()
+              if (pasted && (extractMapsUrl(pasted) || parseCoordinatesOrMapsLink(pasted) || PLUS_CODE_RE.test(pasted))) {
+                window.setTimeout(() => void searchAddress(pasted), 40)
+              }
+            }}
             onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void searchAddress() } }}
-            placeholder="Paste Plus Code, lat, lng, Google Maps link, or street"
-            aria-label="Search address, Plus Code, or coordinates"
+            placeholder="Paste Google Maps link, Plus Code, or address"
+            aria-label="Search address, Google Maps link, Plus Code, or coordinates"
           />
           {query && (
             <button type="button" className="map-clear-btn" aria-label="Clear search" onClick={() => { setQuery(''); setResults([]); setSearchError('') }}>
@@ -583,7 +668,7 @@ export function SiteMapPicker({
           </>
         ) : (
           <span className="wk-hint" style={{ margin: 0 }}>
-            No pin set yet. Paste your <b>Google Plus Code</b>, exact <b>lat, lng</b> from Google Maps, or tap <b>My GPS</b> outdoors on a phone.
+            No pin set yet. Paste a <b>Google Maps share link</b> (<code>maps.app.goo.gl/…</code>), <b>Plus Code</b>, <b>lat, lng</b>, or tap <b>My GPS</b>.
           </span>
         )}
       </div>

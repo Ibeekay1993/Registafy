@@ -878,11 +878,13 @@ function Sites({ ctx }: { ctx: Ctx }) {
           }
         >
           <p className="wk-hint" style={{ marginBottom: 12 }}>
-            <b>Most accurate in Nigeria:</b> paste your <b>Google Plus Code</b> (e.g. <code>8G6H+2X, Ibadan</code>) or <b>exact coordinates</b> from Google Maps on your phone straight into the search box — exact to ~1 meter. Or tap <b>My GPS</b> outdoors on a phone.
+            <b>Fastest &amp; exact (~1 m):</b> open Google Maps on your phone, tap <b>Share → Copy</b>, and paste the <code>maps.app.goo.gl</code> link straight into the box below (Plus Codes and <code>lat, lng</code> work too).
           </p>
           <form className="wk-form" onSubmit={e => void submit(e)}>
             <Suspense fallback={<SkeletonRows rows={4} />}>
               <SiteMapPicker
+                token={ctx.token}
+                organizationId={ctx.organizationId}
                 latitude={f.latitude}
                 longitude={f.longitude}
                 radius={Number(f.radius) || 100}
