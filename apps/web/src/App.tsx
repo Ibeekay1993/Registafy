@@ -1146,7 +1146,6 @@ function WorkspaceCreatePage() {
 
 function LoginPage({ portal, targetSlug }: { portal: Portal | 'any'; targetSlug?: string }) {
   const isEmployee = portal === 'employee'
-  const isAny = portal === 'any'
   const [session, setSession] = useState<AuthSession | null>(null)
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
@@ -1167,8 +1166,8 @@ function LoginPage({ portal, targetSlug }: { portal: Portal | 'any'; targetSlug?
   const loadMemberships = async (token: string, expectedSubject: string) => {
     setMembershipLoading(true); setAccessError('')
     try {
-      const query = isAny ? '' : `?portal=${portal}`
-      const response = await fetch(`/api/portal-access${query}`, {
+      // Never filter out an owner/admin just because they tapped "Employee sign in" (or vice versa).
+      const response = await fetch('/api/portal-access', {
         headers: { Authorization: `Bearer ${token}` },
         credentials: 'omit',
         cache: 'no-store',
@@ -1203,7 +1202,13 @@ function LoginPage({ portal, targetSlug }: { portal: Portal | 'any'; targetSlug?
       const auto = matchSlug && ['active', 'trial'].includes(matchSlug.organization_status) ? matchSlug : single
       if (auto && result.emailVerified !== false) {
         writeCachedAccess(auto, '')
-        navigate(orgRolePath(auto.slug, auto.member_role))
+        let returnTo = ''
+        try {
+          const saved = sessionStorage.getItem('registafy_return_to') || ''
+          sessionStorage.removeItem('registafy_return_to')
+          if (saved.startsWith('/o/')) returnTo = saved
+        } catch { /* ignore */ }
+        navigate(returnTo || orgRolePath(auto.slug, auto.member_role))
         return
       }
     } catch {
@@ -1344,7 +1349,7 @@ function LoginPage({ portal, targetSlug }: { portal: Portal | 'any'; targetSlug?
                   ? `Sign in to ${targetSlug}`
                   : isEmployee
                     ? 'Employee sign in'
-                    : isAny
+                    : portal === 'any'
                       ? 'Sign in'
                       : 'Organisation sign in'}
             </h1>
@@ -1536,6 +1541,8 @@ function DashboardPage() {
         const user = sess?.user
         if (!accessToken || !user) {
           if (orgRoute?.slug) {
+            // Remember exact deep-link (e.g. ?tab=sites from "Send to phone") across sign-in.
+            try { sessionStorage.setItem('registafy_return_to', window.location.pathname + window.location.search) } catch { /* ignore */ }
             navigate(`/o/${encodeURIComponent(orgRoute.slug)}`)
             return
           }

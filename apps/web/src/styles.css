@@ -1124,7 +1124,72 @@ button, input, select { font-family: inherit; }
 .cselect-empty { padding: 10px 12px; font-size: 13px; color: var(--ink-muted); }
 
 /* ---------------- Free OpenStreetMap Site Picker ---------------- */
-.map-picker { display: grid; gap: 10px; margin-top: 12px; grid-column: 1 / -1; }
+.map-picker { display: grid; gap: 10px; margin-top: 4px; grid-column: 1 / -1; }
+.map-search-wrap { position: relative; flex: 1 1 200px; min-width: 0; display: flex; }
+.map-search-wrap input { width: 100%; height: 40px; padding: 0 34px 0 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 14px; outline: none; }
+.map-search-wrap input:focus { border-color: var(--brand); }
+.map-clear-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  padding: 4px;
+  display: grid;
+  place-items: center;
+}
+.map-clear-btn:hover { color: var(--ink); }
+.reg-pin-icon { background: transparent; border: 0; }
+.reg-pin-dot {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #2563eb;
+  border: 3px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.35);
+  cursor: grab;
+}
+.map-confirm-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  color: var(--ok-ink);
+}
+.map-confirm-bar svg { flex-shrink: 0; }
+.map-confirm-text { display: grid; gap: 2px; min-width: 0; }
+.map-confirm-text b { font-size: 13px; color: var(--ink); font-weight: 600; }
+.map-confirm-text small { font-size: 12px; color: var(--ink-muted); }
+.radius-pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.radius-pill {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font: 500 12.5px var(--font-sans);
+  cursor: pointer;
+}
+.radius-pill.on {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-weight: 600;
+}
+.coords-details summary {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
 .map-search-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .map-search-row input { flex: 1 1 200px; min-width: 0; height: 40px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 14px; outline: none; }
 .map-search-row input:focus { border-color: var(--brand); }

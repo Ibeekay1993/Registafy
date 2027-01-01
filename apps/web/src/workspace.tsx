@@ -851,12 +851,12 @@ function Sites({ ctx }: { ctx: Ctx }) {
     <>
       {canManage && (
         <Card
-          title="Add office location & geofence"
+          title="Set office location & geofence"
           action={
             <div className="wk-btn-row">
               <a
                 className="wk-btn wk-ghost wk-small"
-                href={`https://wa.me/?text=${encodeURIComponent(`Open this on your phone at the office gate to set exact GPS location: ${window.location.href}`)}`}
+                href={`https://wa.me/?text=${encodeURIComponent(`Open this on your phone at the office gate to lock your exact GPS: ${window.location.href}`)}`}
                 target="_blank"
                 rel="noreferrer"
                 style={{ textDecoration: 'none' }}
@@ -868,7 +868,7 @@ function Sites({ ctx }: { ctx: Ctx }) {
                 className="wk-btn wk-ghost wk-small"
                 onClick={() => {
                   try { void navigator.clipboard.writeText(window.location.href) } catch { /* ignore */ }
-                  setLocalMsg({ ok: true, text: 'Sites link copied — open it on your phone at the office gate.' })
+                  setLocalMsg({ ok: true, text: 'Link copied — open it on your phone at the office gate.' })
                 }}
               >
                 <Copy size={13} /> Copy link
@@ -876,40 +876,63 @@ function Sites({ ctx }: { ctx: Ctx }) {
             </div>
           }
         >
-          <ol className="install-steps" style={{ marginBottom: 12 }}>
-            <li><b>Recommended (guaranteed on-site):</b> tap <b>Send to phone</b>, walk to your office gate/reception, open the link on your phone, and tap <b>My GPS</b>. Registafy automatically blocks weak laptop/ISP signals and only accepts true satellite GPS (<code>&le; 50 m</code>).</li>
-            <li><b>Setting up from a laptop:</b> type your real street address or landmark into the search box below, switch to <b>Satellite</b>, zoom in, and click your exact office roof.</li>
-            <li>Set <b>Radius (m)</b> to match your compound (e.g. <b>50–100 m</b>) and keep <b>Set as Default site</b> checked so staff must be on the premises to clock in.</li>
-          </ol>
-          <p className="wk-msg wk-msg-warn" style={{ marginBottom: 14 }}>
-            <b>Important:</b> Do not click &ldquo;Your location&rdquo; or the blue dot on Google Maps from a laptop — fibre/ISP routing often shows the wrong city or state (e.g. Abeokuta or Lagos).
+          <p className="wk-hint" style={{ marginBottom: 12 }}>
+            <b>Best on a phone:</b> tap <b>Send to phone</b>, stand at your office gate, and tap <b>My GPS</b> (only accepts real satellite GPS <code>&le; 50 m</code>). On a laptop, search your street, toggle <b>Satellite</b>, and drag the blue pin onto your roof.
           </p>
           <form className="wk-form" onSubmit={e => void submit(e)}>
-            <Field label="Name"><input required value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="Main office" /></Field>
-            <Field label="Address"><input value={f.address} onChange={e => setF({ ...f, address: e.target.value })} placeholder="Street, area, city" /></Field>
-            <Field label="Latitude"><input required inputMode="decimal" value={f.latitude} onChange={e => setF({ ...f, latitude: e.target.value })} placeholder="e.g. 7.377500" /></Field>
-            <Field label="Longitude"><input required inputMode="decimal" value={f.longitude} onChange={e => setF({ ...f, longitude: e.target.value })} placeholder="e.g. 3.947000" /></Field>
-            <Field label="Radius (m)"><input required type="number" min={25} max={5000} value={f.radius} onChange={e => setF({ ...f, radius: e.target.value })} /></Field>
-            <Field label="Max GPS error (m)"><input required type="number" min={5} max={500} value={f.accuracyLimit} onChange={e => setF({ ...f, accuracyLimit: e.target.value })} /></Field>
             <Suspense fallback={<SkeletonRows rows={4} />}>
               <SiteMapPicker
                 latitude={f.latitude}
                 longitude={f.longitude}
                 radius={Number(f.radius) || 100}
+                address={f.address}
                 onPick={({ lat, lng, address }) => setF(prev => ({
                   ...prev,
                   latitude: lat.toFixed(6),
                   longitude: lng.toFixed(6),
-                  ...(address && !prev.address ? { address: address.slice(0, 200) } : {}),
+                  ...(address ? { address: address.slice(0, 200) } : {}),
                 }))}
               />
             </Suspense>
+
+            <Field label="Site name"><input required value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="e.g. Main office" /></Field>
+            <Field label="Address (auto-filled when you pin)"><input value={f.address} onChange={e => setF({ ...f, address: e.target.value })} placeholder="Auto-filled from map pin" /></Field>
+
+            <div className="wk-field" style={{ gridColumn: '1 / -1' }}>
+              <span>Geofence radius</span>
+              <div className="radius-pills">
+                {([[50, '50 m · Small office'], [100, '100 m · Compound (Best)'], [150, '150 m · Multi-floor'], [250, '250 m · Large campus']] as const).map(([val, lbl]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    className={`radius-pill ${Number(f.radius) === val ? 'on' : ''}`}
+                    onClick={() => setF({ ...f, radius: String(val) })}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+              <small className="wk-hint" style={{ fontSize: 12 }}>
+                5–10 m is too tight indoors (concrete roofs drift phone GPS by 15–40 m). 50–100 m keeps staff on the premises without false rejections.
+              </small>
+            </div>
+
+            <details className="coords-details" style={{ gridColumn: '1 / -1' }}>
+              <summary>Edit coordinates &amp; GPS limit manually</summary>
+              <div className="wk-form" style={{ marginTop: 10 }}>
+                <Field label="Latitude"><input required inputMode="decimal" value={f.latitude} onChange={e => setF({ ...f, latitude: e.target.value })} placeholder="7.377500" /></Field>
+                <Field label="Longitude"><input required inputMode="decimal" value={f.longitude} onChange={e => setF({ ...f, longitude: e.target.value })} placeholder="3.947000" /></Field>
+                <Field label="Radius (m)"><input required type="number" min={25} max={5000} value={f.radius} onChange={e => setF({ ...f, radius: e.target.value })} /></Field>
+                <Field label="Max GPS error (m)"><input required type="number" min={5} max={500} value={f.accuracyLimit} onChange={e => setF({ ...f, accuracyLimit: e.target.value })} /></Field>
+              </div>
+            </details>
+
             <label className="bio-consent" style={{ gridColumn: '1 / -1' }}>
               <input type="checkbox" checked={makeDefault} onChange={e => setMakeDefault(e.target.checked)} />
               <span><b>Set as Default site for Standard hours</b> (activates GPS geofencing right away)</span>
             </label>
             <div className="wk-actions">
-              <button className="wk-btn" disabled={act.busy}>Save site & activate geofence</button>
+              <button className="wk-btn" disabled={act.busy || !f.latitude || !f.longitude}>Save site &amp; activate geofence</button>
             </div>
           </form>
           <Msg msg={localMsg ?? act.msg} />
