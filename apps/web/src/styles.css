@@ -194,6 +194,37 @@ button, input, select { font-family: inherit; }
 .field input:focus, .field select:focus { border-color: var(--brand); }
 .field input::placeholder { color: var(--ink-muted); }
 
+.password-wrap {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  transition: border-color 150ms var(--ease);
+}
+.password-wrap:focus-within { border-color: var(--brand); }
+.password-wrap input {
+  flex: 1;
+  min-width: 0;
+  border: 0 !important;
+  background: transparent;
+  padding-right: 4px;
+}
+.password-toggle {
+  width: 40px;
+  height: 40px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex: none;
+  border-radius: 8px;
+  transition: color 140ms var(--ease);
+}
+.password-toggle:hover { color: var(--ink); }
+
 .slug-input {
   display: flex;
   align-items: center;

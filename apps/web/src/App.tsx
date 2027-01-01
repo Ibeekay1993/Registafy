@@ -3,6 +3,8 @@ import {
   ArrowRight,
   Building2,
   CircleUserRound,
+  Eye,
+  EyeOff,
   Fingerprint,
   LoaderCircle,
   LockKeyhole,
@@ -88,6 +90,46 @@ function Footer() {
       <span>Registafy</span>
       <span>© {new Date().getFullYear()}</span>
     </footer>
+  )
+}
+
+function PasswordInput({
+  value,
+  onChange,
+  placeholder,
+  autoComplete,
+  minLength,
+  required = true,
+}: {
+  value: string
+  onChange: (next: string) => void
+  placeholder?: string
+  autoComplete?: string
+  minLength?: number
+  required?: boolean
+}) {
+  const [visible, setVisible] = useState(false)
+  return (
+    <div className="password-wrap">
+      <input
+        type={visible ? 'text' : 'password'}
+        autoComplete={autoComplete}
+        required={required}
+        minLength={minLength}
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        placeholder={placeholder}
+      />
+      <button
+        type="button"
+        className="password-toggle"
+        onClick={() => setVisible(v => !v)}
+        aria-label={visible ? 'Hide password' : 'Show password'}
+        aria-pressed={visible}
+      >
+        {visible ? <EyeOff size={16} strokeWidth={1.7} /> : <Eye size={16} strokeWidth={1.7} />}
+      </button>
+    </div>
   )
 }
 
@@ -246,11 +288,11 @@ function OrgSignUpPage() {
               </label>
               <label className="field">
                 <span>Password</span>
-                <input type="password" autoComplete="new-password" required minLength={8} value={password} onChange={e => setPassword(e.target.value)} placeholder="At least 8 characters" />
+                <PasswordInput autoComplete="new-password" minLength={8} value={password} onChange={setPassword} placeholder="At least 8 characters" />
               </label>
               <label className="field">
                 <span>Confirm password</span>
-                <input type="password" autoComplete="new-password" required minLength={8} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} placeholder="Repeat password" />
+                <PasswordInput autoComplete="new-password" minLength={8} value={confirmPassword} onChange={setConfirmPassword} placeholder="Repeat password" />
               </label>
               <button className="btn-primary full" type="submit" disabled={submitting}>
                 {submitting ? <><LoaderCircle size={16} className="spin" /> Creating account</> : 'Create owner account'}
@@ -494,12 +536,12 @@ function AcceptInvitePage() {
                   )}
                   <label className="field">
                     <span>{existingAccount ? 'Password' : 'Create password'}</span>
-                    <input type="password" autoComplete={existingAccount ? 'current-password' : 'new-password'} required minLength={existingAccount ? 1 : 8} value={password} onChange={e => setPassword(e.target.value)} placeholder={existingAccount ? 'Enter password' : 'At least 8 characters'} />
+                    <PasswordInput autoComplete={existingAccount ? 'current-password' : 'new-password'} minLength={existingAccount ? 1 : 8} value={password} onChange={setPassword} placeholder={existingAccount ? 'Enter password' : 'At least 8 characters'} />
                   </label>
                   {!existingAccount && (
                     <label className="field">
                       <span>Confirm password</span>
-                      <input type="password" autoComplete="new-password" required minLength={8} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} placeholder="Repeat password" />
+                      <PasswordInput autoComplete="new-password" minLength={8} value={confirmPassword} onChange={setConfirmPassword} placeholder="Repeat password" />
                     </label>
                   )}
                   <button className="btn-primary full" type="submit" disabled={submitting}>
@@ -887,7 +929,7 @@ function LoginPage({ portal }: { portal: Portal }) {
                     <span>Password</span>
                     <button type="button" className="inline-link" onClick={() => { setResetMode(true); setError(''); setNotice('') }}>Forgot?</button>
                   </span>
-                  <input type="password" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)} placeholder="Enter password" />
+                  <PasswordInput autoComplete="current-password" value={password} onChange={setPassword} placeholder="Enter password" />
                 </label>
               )}
               <button className="btn-primary full" type="submit" disabled={submitting}>
