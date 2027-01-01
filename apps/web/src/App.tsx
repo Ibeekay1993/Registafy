@@ -71,7 +71,11 @@ function navigate(path: string) {
 function Brand() {
   return (
     <a className="brand" href="/" onClick={e => { e.preventDefault(); navigate('/') }} aria-label="Registafy home">
-      <span className="brand-mark">r<span>.</span></span>
+      <svg className="brand-mark-svg" width="32" height="32" viewBox="0 0 512 512" aria-hidden="true">
+        <rect width="512" height="512" rx="116" fill="#2563EB" />
+        <path d="M256 88L124 136v112c0 84 56 149 132 176 76-27 132-92 132-176V136L256 88z" fill="#FFFFFF" />
+        <path d="M190 258l46 46 88-92" fill="none" stroke="#2563EB" strokeWidth="44" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
       <span className="brand-name">Registafy</span>
     </a>
   )

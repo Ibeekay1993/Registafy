@@ -364,8 +364,8 @@ function InviteLinkModal({
         </div>
         <p className="wk-hint">
           {invite.emailSent
-            ? <>An invitation email was sent automatically to <b>{invite.email}</b> with their link and 6-digit code.</>
-            : <>Send this single-use link or 6-digit code to <b>{invite.email}</b>. It locks sign-up to their email and expires once used.</>}
+            ? <>An invitation email was sent to <b>{invite.email}</b> with their link and 6-digit code. Expires in 7 days or once used.</>
+            : <>Send this single-use link or 6-digit code to <b>{invite.email}</b>. Locked to their email — expires in 7 days or once used.</>}
         </p>
         {invite.emailSent && (
           <p className="wk-msg wk-msg-ok" style={{ margin: 0 }}>Email sent to {invite.email}.</p>
@@ -373,7 +373,7 @@ function InviteLinkModal({
         {invite.inviteCode && (
           <div className="invite-code-box">
             <div>
-              <span className="wk-hint" style={{ display: 'block', fontSize: 12 }}>6-digit invite code (single-use)</span>
+              <span className="wk-hint" style={{ display: 'block', fontSize: 12 }}>6-digit invite code (single-use, 7-day expiry)</span>
               <strong className="invite-code-digits mono">{invite.inviteCode}</strong>
             </div>
             <button type="button" className="wk-btn wk-ghost wk-small" onClick={() => void copy(invite.inviteCode!, '6-digit code copied.')}>
@@ -1676,14 +1676,28 @@ export function WorkspaceApp({
   return (
     <div className="wk-app">
       <header className="wk-mobile-bar">
-        <div className="wk-brand"><span>r.</span><b>Registafy</b></div>
+        <div className="wk-brand">
+          <svg width="30" height="30" viewBox="0 0 512 512" aria-hidden="true">
+            <rect width="512" height="512" rx="116" fill="#2563EB" />
+            <path d="M256 88L124 136v112c0 84 56 149 132 176 76-27 132-92 132-176V136L256 88z" fill="#FFFFFF" />
+            <path d="M190 258l46 46 88-92" fill="none" stroke="#2563EB" strokeWidth="44" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <b>Registafy</b>
+        </div>
         <button type="button" className="wk-icon-btn" onClick={() => setMenuOpen(v => !v)} aria-label="Menu">
           {menuOpen ? <X size={20} /> : <Menu size={20} />}
         </button>
       </header>
 
       <aside className={`wk-side ${menuOpen ? 'open' : ''}`}>
-        <div className="wk-brand"><span>r.</span><b>Registafy</b></div>
+        <div className="wk-brand">
+          <svg width="30" height="30" viewBox="0 0 512 512" aria-hidden="true">
+            <rect width="512" height="512" rx="116" fill="#2563EB" />
+            <path d="M256 88L124 136v112c0 84 56 149 132 176 76-27 132-92 132-176V136L256 88z" fill="#FFFFFF" />
+            <path d="M190 258l46 46 88-92" fill="none" stroke="#2563EB" strokeWidth="44" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <b>Registafy</b>
+        </div>
         <nav aria-label="Workspace">
           {pages.map(id => {
             const [label, Icon] = LABEL[id]

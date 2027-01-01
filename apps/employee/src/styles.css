@@ -5,9 +5,9 @@
   --ink-muted: #728079;
   --line: rgba(22, 36, 31, 0.09);
   --line-strong: rgba(22, 36, 31, 0.16);
-  --brand: #143b32;
-  --brand-soft: #e7f0eb;
-  --accent: #b86b3f;
+  --brand: #2563eb;
+  --brand-soft: #eff6ff;
+  --accent: #0ea5e9;
 }
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; background: var(--bg); color: var(--ink); font-family: 'DM Sans', system-ui, sans-serif; }

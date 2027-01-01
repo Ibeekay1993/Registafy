@@ -74,22 +74,22 @@ async function trySendInviteEmail(input: { to: string; name?: string; role: stri
   const roleLabel = input.role.replace(/_/g, ' ')
   const greeting = input.name ? `Hello ${input.name},` : 'Hello,'
   const codeText = input.inviteCode ? `\n\nOr open ${input.joinUrl || input.inviteUrl} and enter your personal 6-digit invite code: ${input.inviteCode}` : ''
-  const textBody = `${greeting}\n\nYou have been invited to join Registafy as ${roleLabel}.\nOpen this link to set up your account:\n${input.inviteUrl}${codeText}\n\nYour code and link work once and expire immediately after you activate your account.`
+  const textBody = `${greeting}\n\nYou have been invited to join Registafy as ${roleLabel}.\nOpen this link to set up your account:\n${input.inviteUrl}${codeText}\n\nThis invitation is locked to ${input.to} and expires in 7 days (or immediately once used).`
   const codeHtml = input.inviteCode
     ? `<div style="margin:20px 0;padding:16px;background:#f4f7f5;border:1px solid #d9e2dd;border-radius:10px;text-align:center">
 <div style="font-size:12px;color:#52615c;margin-bottom:6px">Your personal 6-digit invite code</div>
-<div style="font-family:'IBM Plex Mono',ui-monospace,SFMono-Regular,Menlo,monospace;font-size:28px;font-weight:600;letter-spacing:0.28em;color:#143b32">${escapeHtml(input.inviteCode)}</div>
-${input.joinUrl ? `<div style="font-size:12px;color:#52615c;margin-top:8px">Enter it at <a href="${escapeHtml(input.joinUrl)}" style="color:#143b32">${escapeHtml(input.joinUrl)}</a></div>` : ''}
+<div style="font-family:'IBM Plex Mono',ui-monospace,SFMono-Regular,Menlo,monospace;font-size:28px;font-weight:600;letter-spacing:0.28em;color:#2563eb">${escapeHtml(input.inviteCode)}</div>
+${input.joinUrl ? `<div style="font-size:12px;color:#52615c;margin-top:8px">Enter it at <a href="${escapeHtml(input.joinUrl)}" style="color:#2563eb">${escapeHtml(input.joinUrl)}</a></div>` : ''}
 </div>`
     : ''
   const htmlBody = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:520px;margin:0 auto;padding:24px;color:#17211d;line-height:1.5">
-<p style="font-weight:600;font-size:18px;margin:0 0 16px;color:#143b32">Registafy</p>
+<p style="font-weight:600;font-size:18px;margin:0 0 16px;color:#2563eb">Registafy</p>
 <p style="margin:0 0 12px">${escapeHtml(greeting)}</p>
 <p style="margin:0 0 20px">You have been invited to join Registafy as <strong>${escapeHtml(roleLabel)}</strong>. Use the button below to accept your invitation and create your password.</p>
-<p style="margin:0 0 16px"><a href="${escapeHtml(input.inviteUrl)}" style="display:inline-block;background:#143b32;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600">Accept invitation</a></p>
+<p style="margin:0 0 16px"><a href="${escapeHtml(input.inviteUrl)}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600">Accept invitation</a></p>
 ${codeHtml}
-<p style="margin:0 0 8px;font-size:12px;color:#52615c">Direct link:<br/><a href="${escapeHtml(input.inviteUrl)}" style="color:#143b32;word-break:break-all">${escapeHtml(input.inviteUrl)}</a></p>
-<p style="margin:16px 0 0;font-size:12px;color:#52615c">This single-use invitation is locked to ${escapeHtml(input.to)} and expires immediately once used.</p>
+<p style="margin:0 0 8px;font-size:12px;color:#52615c">Direct link:<br/><a href="${escapeHtml(input.inviteUrl)}" style="color:#2563eb;word-break:break-all">${escapeHtml(input.inviteUrl)}</a></p>
+<p style="margin:16px 0 0;font-size:12px;color:#52615c">This single-use invitation is locked to ${escapeHtml(input.to)} and expires in 7 days (or immediately once used).</p>
 </div>`
   const brevoKey = process.env.BREVO_API_KEY?.trim()
   if (brevoKey && fromEmail) {
@@ -217,7 +217,7 @@ export default async function handler(request: Request): Promise<Response> {
       try {
         const issued = await sql.transaction([
           sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
-          sql`select app.issue_invite_token(${organizationId}::uuid, 'employee', ${employeeId}::uuid, ${tok.hash}, 365) as r`,
+          sql`select app.issue_invite_token(${organizationId}::uuid, 'employee', ${employeeId}::uuid, ${tok.hash}, 7) as r`,
         ])
         const meta = (issued[1] as Array<{ r: { invite_id?: string; expires_at?: string } }>)[0]?.r
         const inviteCode = await attachUniqueInviteCode(sql, identity.subject, organizationId, meta?.invite_id)
@@ -266,7 +266,7 @@ export default async function handler(request: Request): Promise<Response> {
       try {
         const issued = await sql.transaction([
           sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
-          sql`select app.issue_invite_token(${organizationId}::uuid, 'member', ${invitationId}::uuid, ${tok.hash}, 365) as r`,
+          sql`select app.issue_invite_token(${organizationId}::uuid, 'member', ${invitationId}::uuid, ${tok.hash}, 7) as r`,
         ])
         const meta = (issued[1] as Array<{ r: { invite_id?: string; expires_at?: string } }>)[0]?.r
         const inviteCode = await attachUniqueInviteCode(sql, identity.subject, organizationId, meta?.invite_id)
@@ -310,7 +310,7 @@ export default async function handler(request: Request): Promise<Response> {
       const tok = generateInviteToken()
       const issued = await sql.transaction([
         sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
-        sql`select app.issue_invite_token(${organizationId}::uuid, ${kind}, ${targetId}::uuid, ${tok.hash}, 365) as r`,
+        sql`select app.issue_invite_token(${organizationId}::uuid, ${kind}, ${targetId}::uuid, ${tok.hash}, 7) as r`,
       ])
       const meta = (issued[1] as Array<{ r: { invite_id?: string; email?: string; role?: string; expires_at?: string } }>)[0]?.r
       const inviteCode = await attachUniqueInviteCode(sql, identity.subject, organizationId, meta?.invite_id)

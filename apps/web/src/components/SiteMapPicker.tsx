@@ -74,15 +74,15 @@ export function SiteMapPicker({
       radius: 8,
       color: '#ffffff',
       weight: 2,
-      fillColor: '#b86b3f',
+      fillColor: '#1d4ed8',
       fillOpacity: 1,
     }).addTo(map)
 
     const fence = L.circle([startLat, startLng], {
       radius: Math.max(25, radius || 100),
-      color: '#143b32',
+      color: '#2563eb',
       weight: 2,
-      fillColor: '#143b32',
+      fillColor: '#2563eb',
       fillOpacity: 0.16,
     }).addTo(map)
 
@@ -224,10 +224,10 @@ export function SiteMapPicker({
             if (acc > 30) {
               accCircleRef.current = L.circle([pos.coords.latitude, pos.coords.longitude], {
                 radius: Math.min(acc, 5000),
-                color: '#b86b3f',
+                color: '#d97706',
                 weight: 1,
                 dashArray: '4 4',
-                fillColor: '#b86b3f',
+                fillColor: '#d97706',
                 fillOpacity: 0.08,
               }).addTo(map)
             }
