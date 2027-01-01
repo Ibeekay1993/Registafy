@@ -852,3 +852,7 @@ button, input, select { font-family: inherit; }
   font-size: 13px;
   line-height: 1.45;
 }
+
+.privacy-list { display: grid; gap: 16px; }
+.privacy-list b { display: block; font-size: 14px; font-weight: 600; color: var(--ink); margin-bottom: 4px; }
+.privacy-list p { margin: 0; font-size: 14px; line-height: 1.55; color: var(--ink-secondary); }

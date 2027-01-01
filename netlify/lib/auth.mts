@@ -1,5 +1,6 @@
 // Shared helpers for Netlify functions: strict JSON responses and Neon Auth JWT verification.
 // Tenant/application queries MUST use REGISTAFY_RUNTIME_DATABASE_URL (non-owner registafy_runtime role).
+import { createHash } from 'node:crypto'
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose'
 
 export type VerifiedIdentity = {
@@ -21,6 +22,16 @@ export const json = (body: Record<string, unknown>, status = 200) =>
   })
 
 let remoteKeys: ReturnType<typeof createRemoteJWKSet> | null = null
+
+// Short-lived in-memory cache keyed by SHA-256(token) (never raw tokens) to avoid calling
+// Neon Auth /get-session repeatedly on every warm serverless request.
+const liveUserCache = new Map<string, { emailVerified: boolean; email: string; expiresAt: number }>()
+const CACHE_TTL_MS = 60_000
+const MAX_CACHE_ENTRIES = 200
+
+function tokenCacheKey(token: string): string {
+  return createHash('sha256').update(token).digest('hex')
+}
 
 export function getConfig() {
   const databaseUrl = process.env.REGISTAFY_RUNTIME_DATABASE_URL
@@ -70,6 +81,12 @@ async function fetchLiveUserVerification(
   token: string,
   expectedSubject: string,
 ): Promise<{ emailVerified: boolean; email: string } | null> {
+  const key = tokenCacheKey(token)
+  const now = Date.now()
+  const cached = liveUserCache.get(key)
+  if (cached && cached.expiresAt > now) {
+    return { emailVerified: cached.emailVerified, email: cached.email }
+  }
   try {
     const res = await fetch(`${authBaseUrl}/get-session`, {
       method: 'GET',
@@ -82,10 +99,16 @@ async function fetchLiveUserVerification(
     } | null
     const user = data?.user
     if (!user || user.id !== expectedSubject) return null
-    return {
+    const entry = {
       emailVerified: user.emailVerified === true || user.email_verified === true,
       email: typeof user.email === 'string' ? user.email.trim().toLowerCase() : '',
     }
+    if (liveUserCache.size >= MAX_CACHE_ENTRIES) {
+      const oldest = liveUserCache.keys().next().value
+      if (oldest) liveUserCache.delete(oldest)
+    }
+    liveUserCache.set(key, { ...entry, expiresAt: now + CACHE_TTL_MS })
+    return entry
   } catch {
     return null
   }
@@ -94,12 +117,13 @@ async function fetchLiveUserVerification(
 export async function verifyIdentity(
   request: Request,
   config: NonNullable<ReturnType<typeof getConfig>>,
+  opts: { needEmailVerified?: boolean } = {},
 ): Promise<VerifiedIdentity | null> {
   const authorization = request.headers.get('authorization')
   if (!authorization?.toLowerCase().startsWith('bearer ')) return null
   const token = authorization.slice(7).trim()
   if (!token) return null
-  remoteKeys ??= createRemoteJWKSet(config.jwksUrl)
+  remoteKeys ??= createRemoteJWKSet(config.jwksUrl, { cooldownDuration: 30_000, cacheMaxAge: 600_000 })
   const { payload } = await jwtVerify(token, remoteKeys, {
     issuer: config.issuer,
     audience: config.audience,
@@ -113,10 +137,10 @@ export async function verifyIdentity(
     name?: unknown
   }
   let email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : ''
-  // Neon Better Auth may emit camelCase `emailVerified`, snake_case `email_verified`, or omit it.
   let emailVerified = claims.email_verified === true || claims.emailVerified === true
 
-  if (!emailVerified || !email) {
+  // Only hit Neon Auth /get-session when caller actually needs authoritative email verification.
+  if (opts.needEmailVerified && (!emailVerified || !email)) {
     const live = await fetchLiveUserVerification(config.authBaseUrl, token, payload.sub)
     if (live) {
       if (live.emailVerified) emailVerified = true

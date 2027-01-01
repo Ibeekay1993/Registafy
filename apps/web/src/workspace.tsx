@@ -1,4 +1,4 @@
-import { FormEvent, ReactNode, useCallback, useEffect, useState } from 'react'
+import { FormEvent, ReactNode, Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import {
   CalendarDays,
   Camera,
@@ -7,6 +7,7 @@ import {
   Clock,
   Copy,
   DoorOpen,
+  Download,
   Fingerprint,
   History,
   LayoutDashboard,
@@ -23,7 +24,8 @@ import {
 } from 'lucide-react'
 import { BiometricsPanel, CameraFaceCapture, enrollBiometric, isPlatformBiometricSupported, listBiometrics, verifyBiometric } from './biometrics'
 import { CustomSelect } from './components/CustomSelect'
-import { SiteMapPicker } from './components/SiteMapPicker'
+
+const SiteMapPicker = lazy(() => import('./components/SiteMapPicker').then(m => ({ default: m.SiteMapPicker })))
 
 export type Role = 'owner' | 'admin' | 'hr_manager' | 'supervisor' | 'auditor' | 'employee'
 type Row = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -100,17 +102,55 @@ async function api<T = Row>(ctx: Ctx, action: string, params: Row = {}): Promise
   return body.data as T
 }
 
+// In-memory SWR cache per workspace session: switching tabs renders in 0ms and refreshes quietly.
+const swrCache = new Map<string, unknown>()
+const cacheKey = (org: string, action: string, key: string) => `${org}:${action}:${key}`
+
+function clearOrgCache(org: string) {
+  for (const k of swrCache.keys()) {
+    if (k.startsWith(`${org}:`)) swrCache.delete(k)
+  }
+}
+
+function csvCell(v: unknown): string {
+  const raw = String(v ?? '')
+  // Neutralize spreadsheet formula injection (=, +, -, @) per OWASP CSV best practice.
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw
+  return `"${safe.replace(/"/g, '""')}"`
+}
+
+function downloadCsv(filename: string, headers: string[], rows: unknown[][]) {
+  const lines = [headers.map(csvCell).join(','), ...rows.map(r => r.map(csvCell).join(','))]
+  const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
 function useLoad<T = Row>(ctx: Ctx, action: string, params: Row = {}) {
-  const [data, setData] = useState<T | null>(null)
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(true)
   const key = JSON.stringify(params)
+  const ck = cacheKey(ctx.organizationId, action, key)
+  const [data, setData] = useState<T | null>(() => (swrCache.has(ck) ? (swrCache.get(ck) as T) : null))
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(() => !swrCache.has(ck))
   const reload = useCallback(async () => {
-    setLoading(true); setError('')
-    try { setData(await api<T>(ctx, action, JSON.parse(key))) }
-    catch (e) { setError(e instanceof Error ? e.message : 'Could not load') }
-    finally { setLoading(false) }
-  }, [ctx.token, ctx.organizationId, ctx.role, action, key])
+    if (!swrCache.has(ck)) setLoading(true)
+    setError('')
+    try {
+      const fresh = await api<T>(ctx, action, JSON.parse(key))
+      swrCache.set(ck, fresh)
+      setData(fresh)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load')
+    } finally {
+      setLoading(false)
+    }
+  }, [ctx.token, ctx.organizationId, ctx.role, action, key, ck])
   useEffect(() => { void reload() }, [reload])
   return { data, error, loading, reload }
 }
@@ -148,7 +188,7 @@ function useAction(ctx: Ctx, after?: () => void) {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const run = async (action: string, params: Row, success = 'Saved') => {
     setBusy(true); setMsg(null)
-    try { await api(ctx, action, params); setMsg({ ok: true, text: success }); after?.(); return true }
+    try { await api(ctx, action, params); clearOrgCache(ctx.organizationId); setMsg({ ok: true, text: success }); after?.(); return true }
     catch (e) { setMsg({ ok: false, text: e instanceof Error ? e.message : 'Could not save' }); return false }
     finally { setBusy(false) }
   }
@@ -309,6 +349,7 @@ function People({ ctx }: { ctx: Ctx }) {
         setEmpMsg({ ok: true, text: 'Employee added.' })
       }
       setF({ number: '', first: '', last: '', email: '', department: '', title: '' })
+      clearOrgCache(ctx.organizationId)
       await emp.reload()
     } catch (err) {
       setEmpMsg({ ok: false, text: err instanceof Error ? err.message : 'Could not add employee' })
@@ -328,6 +369,7 @@ function People({ ctx }: { ctx: Ctx }) {
         setInvMsg({ ok: true, text: 'Invitation saved.' })
       }
       setInv({ email: '', role: 'supervisor' })
+      clearOrgCache(ctx.organizationId)
       await mem.reload()
     } catch (err) {
       setInvMsg({ ok: false, text: err instanceof Error ? err.message : 'Could not create invitation' })
@@ -562,17 +604,19 @@ function Sites({ ctx }: { ctx: Ctx }) {
             <Field label="Longitude"><input required inputMode="decimal" value={f.longitude} onChange={e => setF({ ...f, longitude: e.target.value })} placeholder="3.947000" /></Field>
             <Field label="Radius (m)"><input required type="number" min={25} max={5000} value={f.radius} onChange={e => setF({ ...f, radius: e.target.value })} /></Field>
             <Field label="Max GPS error (m)"><input required type="number" min={5} max={500} value={f.accuracyLimit} onChange={e => setF({ ...f, accuracyLimit: e.target.value })} /></Field>
-            <SiteMapPicker
-              latitude={f.latitude}
-              longitude={f.longitude}
-              radius={Number(f.radius) || 100}
-              onPick={({ lat, lng, address }) => setF(prev => ({
-                ...prev,
-                latitude: lat.toFixed(6),
-                longitude: lng.toFixed(6),
-                ...(address && !prev.address ? { address: address.slice(0, 200) } : {}),
-              }))}
-            />
+            <Suspense fallback={<div className="wk-state"><LoaderCircle size={16} className="spin" /> Loading map</div>}>
+              <SiteMapPicker
+                latitude={f.latitude}
+                longitude={f.longitude}
+                radius={Number(f.radius) || 100}
+                onPick={({ lat, lng, address }) => setF(prev => ({
+                  ...prev,
+                  latitude: lat.toFixed(6),
+                  longitude: lng.toFixed(6),
+                  ...(address && !prev.address ? { address: address.slice(0, 200) } : {}),
+                }))}
+              />
+            </Suspense>
             <div className="wk-actions">
               <button className="wk-btn" disabled={act.busy}>Add site</button>
             </div>
@@ -711,8 +755,24 @@ function Attendance({ ctx, onlyReview }: { ctx: Ctx; onlyReview: boolean }) {
   const [reason, setReason] = useState<Record<string, string>>({})
   const canReview = APPROVERS.includes(ctx.role)
 
+  const exportCsv = () => {
+    if (!data?.length) return
+    downloadCsv(
+      `registafy-attendance-${todayIso()}.csv`,
+      ['Time', 'Employee', 'Employee ID', 'Event', 'Status', 'Biometric Verified', 'Notes'],
+      data.map(r => [r.at, r.employee, r.employee_number, r.event_type, r.status, r.biometric_verified ? 'Yes' : 'No', reasonText(r.reason_codes).join('; ')]),
+    )
+  }
+
   return (
-    <Card title={onlyReview ? 'Review queue' : 'Attendance log'}>
+    <Card
+      title={onlyReview ? 'Review queue' : 'Attendance log'}
+      action={!onlyReview && data?.length ? (
+        <button type="button" className="wk-btn wk-ghost wk-small" onClick={exportCsv}>
+          <Download size={14} /> Export CSV
+        </button>
+      ) : undefined}
+    >
       <State loading={loading} error={error} />
       <Msg msg={act.msg} />
       {data && (data.length ? (
@@ -1040,8 +1100,23 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
 
 function HistoryPage({ ctx }: { ctx: Ctx }) {
   const { data, error, loading } = useLoad<Row[]>(ctx, 'myAttendance')
+  const exportMine = () => {
+    if (!data?.length) return
+    downloadCsv(
+      `my-attendance-${todayIso()}.csv`,
+      ['Time', 'Event', 'Status', 'Biometric Verified', 'Notes'],
+      data.map(r => [r.at, r.event_type, r.status, r.biometric_verified ? 'Yes' : 'No', reasonText(r.reason_codes).join('; ')]),
+    )
+  }
   return (
-    <Card title="Attendance history">
+    <Card
+      title="Attendance history"
+      action={data?.length ? (
+        <button type="button" className="wk-btn wk-ghost wk-small" onClick={exportMine}>
+          <Download size={14} /> Export my data
+        </button>
+      ) : undefined}
+    >
       <State loading={loading} error={error} />
       {data && (data.length ? (
         <div className="wk-scroll">
@@ -1102,14 +1177,14 @@ export function WorkspaceApp({
   return (
     <div className="wk-app">
       <header className="wk-mobile-bar">
-        <div className="wk-brand"><span>r.</span><b>registafy</b></div>
+        <div className="wk-brand"><span>r.</span><b>Registafy</b></div>
         <button type="button" className="wk-icon-btn" onClick={() => setMenuOpen(v => !v)} aria-label="Menu">
           {menuOpen ? <X size={20} /> : <Menu size={20} />}
         </button>
       </header>
 
       <aside className={`wk-side ${menuOpen ? 'open' : ''}`}>
-        <div className="wk-brand"><span>r.</span><b>registafy</b></div>
+        <div className="wk-brand"><span>r.</span><b>Registafy</b></div>
         <nav aria-label="Workspace">
           {pages.map(id => {
             const [label, Icon] = LABEL[id]

@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react'
+import { FormEvent, Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import {
   ArrowRight,
   Building2,
@@ -21,8 +21,10 @@ import {
   resendVerificationEmail,
   verifyEmailCode,
 } from './auth-client'
-import { WorkspaceApp, type Role } from './workspace'
+import type { Role } from './workspace'
 import { CustomSelect } from './components/CustomSelect'
+
+const WorkspaceApp = lazy(() => import('./workspace').then(m => ({ default: m.WorkspaceApp })))
 
 type AuthSession = { user: { id: string; name?: string | null; email?: string | null } }
 type Portal = 'workspace' | 'employee'
@@ -42,10 +44,12 @@ type Page =
   | 'employee-login'
   | 'employee-invite-only'
   | 'accept-invite'
+  | 'privacy'
   | 'dashboard'
 
 function resolvePage(pathname: string, hostname: string): Page {
   const path = pathname.replace(/\/+$/, '') || '/'
+  if (path === '/privacy') return 'privacy'
   if (path === '/accept-invite' || path === '/invite') return 'accept-invite'
   if (path === '/workspace/create') return 'workspace-create'
   if (path === '/workspace/sign-up' || path === '/workspace/signup' || path === '/workspace/register') return 'workspace-signup'
@@ -90,8 +94,58 @@ function Footer() {
   return (
     <footer className="site-footer">
       <span>Registafy</span>
-      <span>© {new Date().getFullYear()}</span>
+      <div style={{ display: 'flex', gap: 16 }}>
+        <a href="/privacy" onClick={e => { e.preventDefault(); navigate('/privacy') }} style={{ textDecoration: 'none' }}>Privacy</a>
+        <span>© {new Date().getFullYear()}</span>
+      </div>
     </footer>
+  )
+}
+
+function PrivacyPage() {
+  return (
+    <div className="page">
+      <EntryHeader />
+      <main className="auth-wrap">
+        <section className="auth-card" style={{ width: 'min(640px, 100%)' }}>
+          <div className="auth-card-head">
+            <span className="portal-row-icon"><ShieldCheck size={18} strokeWidth={1.6} /></span>
+            <h1>Privacy & data protection</h1>
+            <p className="muted">How Registafy handles workforce and attendance data (NDPA-aligned)</p>
+          </div>
+          <div className="privacy-list">
+            <div>
+              <b>Account identity</b>
+              <p>Work email, name, and organisation role managed via Neon Auth with encrypted transit and storage.</p>
+            </div>
+            <div>
+              <b>Biometrics (on-device only)</b>
+              <p>Fingerprint, Face ID, and Windows Hello never leave your device. Registafy stores only a WebAuthn public key for signature verification.</p>
+            </div>
+            <div>
+              <b>Location (at check-in only)</b>
+              <p>GPS coordinates are requested only when you tap Clock in or Clock out. Registafy does not track background location.</p>
+            </div>
+            <div>
+              <b>Optional camera photos</b>
+              <p>No face recognition templates are stored. The server records only a SHA-256 hash of captured review photos.</p>
+            </div>
+            <div>
+              <b>Cross-border processing</b>
+              <p>Database and auth services run on Neon (AWS US East 2) and web hosting runs on Netlify.</p>
+            </div>
+            <div>
+              <b>Your rights</b>
+              <p>Employees can export their own attendance history as CSV inside History, revoke linked biometric devices anytime, or ask their organisation owner to update or archive their record.</p>
+            </div>
+          </div>
+          <div className="auth-links">
+            <a href="/" onClick={e => { e.preventDefault(); navigate('/') }}>Back to home</a>
+          </div>
+        </section>
+      </main>
+      <Footer />
+    </div>
   )
 }
 
@@ -841,19 +895,7 @@ function LoginPage({ portal }: { portal: Portal }) {
   const [membershipLoading, setMembershipLoading] = useState(false)
   const [accessError, setAccessError] = useState('')
 
-  const verifyServerIdentity = async (token: string, expectedSubject: string) => {
-    const response = await fetch('/api/auth/session', {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${token}` },
-      credentials: 'omit',
-      cache: 'no-store',
-    })
-    if (!response.ok) return false
-    const result = await response.json().catch(() => null) as { authenticated?: boolean; subject?: string } | null
-    return result?.authenticated === true && result.subject === expectedSubject
-  }
-
-  const loadMemberships = async (token: string) => {
+  const loadMemberships = async (token: string, expectedSubject: string) => {
     setMembershipLoading(true); setAccessError('')
     try {
       const response = await fetch(`/api/portal-access?portal=${portal}`, {
@@ -863,16 +905,25 @@ function LoginPage({ portal }: { portal: Portal }) {
       })
       const result = await response.json().catch(() => ({})) as {
         ok?: boolean
+        subject?: string
         error?: string
         emailVerified?: boolean
         pendingUnverifiedInvitations?: number
         memberships?: Membership[]
       }
       if (!response.ok) {
+        setServerVerified(response.status !== 401)
         setMemberships([])
         setAccessError(result.error || 'Could not load organisation access.')
         return
       }
+      if (result.subject && result.subject !== expectedSubject) {
+        setServerVerified(false)
+        setMemberships([])
+        setAccessError('Session mismatch. Please sign in again.')
+        return
+      }
+      setServerVerified(true)
       setEmailVerified(result.emailVerified !== false)
       setPendingInvites(Number(result.pendingUnverifiedInvitations ?? 0))
       setMemberships(Array.isArray(result.memberships) ? result.memberships : [])
@@ -889,16 +940,15 @@ function LoginPage({ portal }: { portal: Portal }) {
     const loadSession = async () => {
       if (!authClient) { if (active) setLoading(false); return }
       try {
-        const [result, userResult] = await Promise.all([authClient.getSession(), authClient.getUser()])
+        const result = await authClient.getSession()
         if (!active) return
-        const next = userResult.data?.user ? { user: userResult.data.user } as AuthSession : null
+        const sess = result.data?.session
+        const nextUser = sess?.user ?? null
+        const next = nextUser ? { user: nextUser } as AuthSession : null
         setSession(next)
-        const token = result.data?.session?.access_token
+        const token = sess?.access_token
         if (next && token) {
-          const verified = await verifyServerIdentity(token, next.user.id)
-          if (!active) return
-          setServerVerified(verified)
-          if (verified) await loadMemberships(token)
+          await loadMemberships(token, next.user.id)
         }
       } catch {
         if (active) setError('Could not check session.')
@@ -933,14 +983,13 @@ function LoginPage({ portal }: { portal: Portal }) {
         return
       }
       setNeedsVerify(false)
-      const [current, userResult] = await Promise.all([authClient.getSession(), authClient.getUser()])
-      const next = userResult.data?.user ? { user: userResult.data.user } as AuthSession : null
+      const current = await authClient.getSession()
+      const sess = current.data?.session
+      const next = sess?.user ? { user: sess.user } as AuthSession : null
       setSession(next)
-      const token = current.data?.session?.access_token
-      const verified = next && token ? await verifyServerIdentity(token, next.user.id) : false
-      setServerVerified(verified)
-      if (verified && token) await loadMemberships(token)
-      else setMemberships([])
+      const token = sess?.access_token
+      if (next && token) await loadMemberships(token, next.user.id)
+      else { setServerVerified(false); setMemberships([]) }
       setPassword('')
     } catch {
       setError('Could not complete sign-in.')
@@ -974,9 +1023,9 @@ function LoginPage({ portal }: { portal: Portal }) {
       setEmailVerified(true)
       setNeedsVerify(false)
       const freshToken = await getAccessToken()
-      if (freshToken) {
+      if (freshToken && session?.user.id) {
         setNotice('Email verified.')
-        await loadMemberships(freshToken)
+        await loadMemberships(freshToken, session.user.id)
       } else {
         setNotice('Email verified. Click Sign in to continue.')
       }
@@ -1183,20 +1232,19 @@ function DashboardPage() {
         return
       }
       try {
-        const [sessionResult, userResult] = await Promise.all([authClient.getSession(), authClient.getUser()])
-        const accessToken = sessionResult.data?.session?.access_token
-        const user = userResult.data?.user
+        // Single session read + single server call (portal-access verifies JWT + membership atomically).
+        const sessionResult = await authClient.getSession()
+        const sess = sessionResult.data?.session
+        const accessToken = sess?.access_token
+        const user = sess?.user
         if (!accessToken || !user) throw new Error('Sign in required.')
-        const identityResponse = await fetch('/api/auth/session', { headers: { Authorization: `Bearer ${accessToken}` }, cache: 'no-store' })
-        if (!identityResponse.ok) throw new Error('Identity could not be verified.')
-        const identity = await identityResponse.json() as { authenticated?: boolean; subject?: string }
-        if (identity.authenticated !== true || identity.subject !== user.id) throw new Error('Identity mismatch.')
         const portal = isEmployeeRoute ? 'employee' : 'workspace'
         const accessResponse = await fetch(`/api/portal-access?portal=${portal}&organizationId=${encodeURIComponent(organizationId)}`, {
           headers: { Authorization: `Bearer ${accessToken}` }, cache: 'no-store',
         })
         if (!accessResponse.ok) throw new Error('No active membership for this organisation.')
-        const access = await accessResponse.json() as { memberships?: Membership[] }
+        const access = await accessResponse.json() as { subject?: string; memberships?: Membership[] }
+        if (access.subject && access.subject !== user.id) throw new Error('Identity mismatch.')
         const matched = access.memberships?.find(item => item.organization_id === organizationId && item.dashboardPath === path)
         if (!matched) throw new Error('Your role does not permit access to this route.')
         if (matched.organization_status === 'suspended' || matched.organization_status === 'closed') throw new Error('Workspace unavailable.')
@@ -1226,15 +1274,17 @@ function DashboardPage() {
 
   if (status === 'allowed' && membership) {
     return (
-      <WorkspaceApp
-        token={token}
-        organizationId={organizationId}
-        role={membership.member_role as Role}
-        orgName={membership.display_name}
-        email={userEmail}
-        onSignOut={() => void signOut()}
-        busy={busy}
-      />
+      <Suspense fallback={<div className="page" style={{ display: 'grid', placeItems: 'center' }}><div className="loading-row"><LoaderCircle size={16} className="spin" /> Opening workspace</div></div>}>
+        <WorkspaceApp
+          token={token}
+          organizationId={organizationId}
+          role={membership.member_role as Role}
+          orgName={membership.display_name}
+          email={userEmail}
+          onSignOut={() => void signOut()}
+          busy={busy}
+        />
+      </Suspense>
     )
   }
 
@@ -1269,6 +1319,7 @@ export default function App() {
     return () => window.removeEventListener('popstate', update)
   }, [])
   const page = useMemo(() => resolvePage(window.location.pathname, window.location.hostname), [locationKey])
+  if (page === 'privacy') return <PrivacyPage />
   if (page === 'accept-invite') return <AcceptInvitePage />
   if (page === 'employee-invite-only') return <EmployeeInviteOnlyPage />
   if (page === 'workspace-create') return <WorkspaceCreatePage />

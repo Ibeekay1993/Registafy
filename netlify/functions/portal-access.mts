@@ -40,7 +40,7 @@ export default async function handler(request: Request): Promise<Response> {
 
   let identity: VerifiedIdentity | null
   try {
-    identity = await verifyIdentity(request, config)
+    identity = await verifyIdentity(request, config, { needEmailVerified: true })
   } catch {
     return json({ ok: false, error: 'Invalid or expired session' }, 401)
   }
@@ -98,6 +98,7 @@ export default async function handler(request: Request): Promise<Response> {
       }
       return json({
         ok: true,
+        subject: identity.subject,
         emailVerified: identity.emailVerified,
         claimed,
         pendingUnverifiedInvitations,
