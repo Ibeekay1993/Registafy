@@ -968,9 +968,10 @@ button, input, select { font-family: inherit; }
 @media (max-width: 780px) {
   .hero { grid-template-columns: 1fr; padding: 40px 0; }
   .header-nav a:not(.header-cta) { display: none; }
-  .wk-app { grid-template-columns: 1fr; }
+  .wk-app { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
   .wk-mobile-bar {
     display: flex;
+    flex: 0 0 56px;
     align-items: center;
     justify-content: space-between;
     height: 56px;
@@ -1004,7 +1005,7 @@ button, input, select { font-family: inherit; }
   }
   .wk-side .wk-brand { display: none; }
   .wk-verify-steps { grid-template-columns: 1fr; }
-  .wk-main { padding: 16px 14px 48px; min-width: 0; max-width: 100%; overflow-x: clip; }
+  .wk-main { flex: 1 0 auto; padding: 16px 14px 48px; min-width: 0; max-width: 100%; overflow-x: clip; }
   .wk-card { padding: 14px; border-radius: 12px; }
   .wk-page-head { margin-bottom: 14px; }
   .wk-page-head h1 { font-size: 22px; }
