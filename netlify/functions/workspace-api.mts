@@ -60,7 +60,21 @@ function buildInviteUrl(request: Request, rawToken: string): string {
 
 function buildJoinUrl(request: Request): string {
   const origin = request.headers.get('origin') || new URL(request.url).origin
-  return `${origin.replace(/\/+$/, '')}/accept-invite`
+  return `${origin.replace(/\/+$/, '')}/join`
+}
+
+async function getInviteEmailContext(sql: Sql, tokenHash: string): Promise<{ orgName?: string; firstName?: string; lastName?: string }> {
+  try {
+    const rows = await sql`select app.preview_invite_token(${tokenHash}) as r`
+    const meta = (rows as Array<{ r: { organization_name?: string; first_name?: string; last_name?: string } }>)[0]?.r
+    return {
+      orgName: meta?.organization_name?.trim() || undefined,
+      firstName: meta?.first_name?.trim() || undefined,
+      lastName: meta?.last_name?.trim() || undefined,
+    }
+  } catch {
+    return {}
+  }
 }
 
 // Optional automatic email delivery when BREVO_API_KEY or RESEND_API_KEY is configured in Netlify.
@@ -68,29 +82,125 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] || ch))
 }
 
-async function trySendInviteEmail(input: { to: string; name?: string; role: string; inviteUrl: string; joinUrl?: string; inviteCode?: string | null }): Promise<boolean> {
+async function trySendInviteEmail(input: {
+  to: string
+  name?: string
+  orgName?: string
+  role: string
+  inviteUrl: string
+  joinUrl?: string
+  inviteCode?: string | null
+  origin?: string
+}): Promise<boolean> {
   const fromEmail = process.env.REGISTAFY_MAIL_FROM?.trim() || ''
-  const subject = 'Your Registafy invitation'
+  const orgLabel = input.orgName?.trim() || 'Registafy'
   const roleLabel = input.role.replace(/_/g, ' ')
-  const greeting = input.name ? `Hello ${input.name},` : 'Hello,'
-  const codeText = input.inviteCode ? `\n\nOr open ${input.joinUrl || input.inviteUrl} and enter your personal 6-digit invite code: ${input.inviteCode}` : ''
-  const textBody = `${greeting}\n\nYou have been invited to join Registafy as ${roleLabel}.\nOpen this link to set up your account:\n${input.inviteUrl}${codeText}\n\nThis invitation is locked to ${input.to} and expires in 7 days (or immediately once used).`
-  const codeHtml = input.inviteCode
-    ? `<div style="margin:20px 0;padding:16px;background:#f4f7f5;border:1px solid #d9e2dd;border-radius:10px;text-align:center">
-<div style="font-size:12px;color:#52615c;margin-bottom:6px">Your personal 6-digit invite code</div>
-<div style="font-family:'IBM Plex Mono',ui-monospace,SFMono-Regular,Menlo,monospace;font-size:28px;font-weight:600;letter-spacing:0.28em;color:#2563eb">${escapeHtml(input.inviteCode)}</div>
-${input.joinUrl ? `<div style="font-size:12px;color:#52615c;margin-top:8px">Enter it at <a href="${escapeHtml(input.joinUrl)}" style="color:#2563eb">${escapeHtml(input.joinUrl)}</a></div>` : ''}
-</div>`
+  const roleTitle = roleLabel.charAt(0).toUpperCase() + roleLabel.slice(1)
+  const firstName = input.name?.trim().split(/\s+/)[0] || ''
+  const greeting = firstName ? `Hi ${firstName},` : 'Hello,'
+  const subject = input.orgName ? `You're invited to join ${orgLabel} on Registafy` : 'Your Registafy invitation'
+  const appOrigin = (input.origin || 'https://registafy.netlify.app').replace(/\/+$/, '')
+  const logoUrl = `${appOrigin}/icon-192.png`
+  const joinUrl = input.joinUrl || `${appOrigin}/join`
+  const joinDisplay = joinUrl.replace(/^https?:\/\//, '')
+  const codeText = input.inviteCode ? `\n\nOr enter your personal 6-digit invite code at ${joinDisplay}: ${input.inviteCode}` : ''
+  const textBody = `${greeting}\n\n${orgLabel} has invited you to join their workspace on Registafy as ${roleTitle}.\n\nActivate your account here:\n${input.inviteUrl}${codeText}\n\nThis invitation is locked to ${input.to}, can be used once, and expires in 7 days.`
+
+  const codeBlock = input.inviteCode
+    ? `<tr>
+  <td style="padding:20px 32px 0">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+      <tr>
+        <td style="border-top:1px solid #e5e7eb;font-size:1px;line-height:1px">&nbsp;</td>
+        <td align="center" style="white-space:nowrap;padding:0 12px;font-size:11px;font-weight:600;letter-spacing:0.08em;color:#64748b;text-transform:uppercase">Or use your code</td>
+        <td style="border-top:1px solid #e5e7eb;font-size:1px;line-height:1px">&nbsp;</td>
+      </tr>
+    </table>
+  </td>
+</tr>
+<tr>
+  <td style="padding:16px 32px 0">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px">
+      <tr>
+        <td align="center" style="padding:18px 20px">
+          <div style="font-size:12px;font-weight:500;color:#475569;margin:0 0 8px">Personal 6-digit invite code</div>
+          <div style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:30px;font-weight:700;letter-spacing:0.28em;color:#1d4ed8;padding-left:0.28em">${escapeHtml(input.inviteCode)}</div>
+          <div style="font-size:12px;color:#475569;margin:10px 0 0">Enter it at <a href="${escapeHtml(joinUrl)}" style="color:#2563eb;font-weight:600;text-decoration:none">${escapeHtml(joinDisplay)}</a></div>
+        </td>
+      </tr>
+    </table>
+  </td>
+</tr>`
     : ''
-  const htmlBody = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:520px;margin:0 auto;padding:24px;color:#17211d;line-height:1.5">
-<p style="font-weight:600;font-size:18px;margin:0 0 16px;color:#2563eb">Registafy</p>
-<p style="margin:0 0 12px">${escapeHtml(greeting)}</p>
-<p style="margin:0 0 20px">You have been invited to join Registafy as <strong>${escapeHtml(roleLabel)}</strong>. Use the button below to accept your invitation and create your password.</p>
-<p style="margin:0 0 16px"><a href="${escapeHtml(input.inviteUrl)}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600">Accept invitation</a></p>
-${codeHtml}
-<p style="margin:0 0 8px;font-size:12px;color:#52615c">Direct link:<br/><a href="${escapeHtml(input.inviteUrl)}" style="color:#2563eb;word-break:break-all">${escapeHtml(input.inviteUrl)}</a></p>
-<p style="margin:16px 0 0;font-size:12px;color:#52615c">This single-use invitation is locked to ${escapeHtml(input.to)} and expires in 7 days (or immediately once used).</p>
-</div>`
+
+  const htmlBody = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f4f6f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;color:#0f172a;-webkit-font-smoothing:antialiased">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#f4f6f9;padding:32px 16px">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:520px;background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden">
+          <tr>
+            <td style="padding:22px 32px;border-bottom:1px solid #eef2f6">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td valign="middle" width="36">
+                    <img src="${escapeHtml(logoUrl)}" width="28" height="28" alt="Registafy" style="display:block;border-radius:7px;border:0">
+                  </td>
+                  <td valign="middle" style="font-size:17px;font-weight:700;letter-spacing:-0.02em;color:#0f172a">Registafy</td>
+                  <td valign="middle" align="right">
+                    <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#eff6ff;color:#1d4ed8;font-size:11px;font-weight:600">Invitation</span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px 32px 0">
+              <h1 style="margin:0 0 12px;font-size:22px;line-height:1.25;font-weight:700;letter-spacing:-0.02em;color:#0f172a">You&rsquo;re invited to join ${escapeHtml(orgLabel)}</h1>
+              <p style="margin:0 0 10px;font-size:15px;line-height:1.55;color:#334155">${escapeHtml(greeting)}</p>
+              <p style="margin:0 0 24px;font-size:15px;line-height:1.55;color:#334155"><strong>${escapeHtml(orgLabel)}</strong> added you as <strong>${escapeHtml(roleTitle)}</strong> on Registafy. Activate your account to set your password, view shifts, and check in securely.</p>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td align="center" style="border-radius:8px;background:#2563eb">
+                    <a href="${escapeHtml(input.inviteUrl)}" style="display:block;padding:13px 24px;font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:8px">Accept invitation &rarr;</a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          ${codeBlock}
+          <tr>
+            <td style="padding:22px 32px 26px">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-top:1px solid #eef2f6">
+                <tr>
+                  <td style="padding-top:16px;font-size:12px;line-height:1.5;color:#64748b">
+                    Locked to <strong style="color:#334155">${escapeHtml(input.to)}</strong> &middot; Single-use &middot; Expires in 7 days
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        </table>
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:520px">
+          <tr>
+            <td align="center" style="padding:18px 20px 0;font-size:12px;line-height:1.5;color:#94a3b8">
+              Button not working? Copy this link into your browser:<br>
+              <a href="${escapeHtml(input.inviteUrl)}" style="color:#64748b;word-break:break-all">${escapeHtml(input.inviteUrl)}</a>
+            </td>
+          </tr>
+          <tr>
+            <td align="center" style="padding:10px 20px 0;font-size:12px;color:#94a3b8">
+              Didn&rsquo;t expect this invitation? You can safely ignore this email.
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`
   const brevoKey = process.env.BREVO_API_KEY?.trim()
   if (brevoKey && fromEmail) {
     try {
@@ -223,7 +333,17 @@ export default async function handler(request: Request): Promise<Response> {
         const inviteCode = await attachUniqueInviteCode(sql, identity.subject, organizationId, meta?.invite_id)
         const inviteUrl = buildInviteUrl(request, tok.raw)
         const joinUrl = buildJoinUrl(request)
-        const emailSent = await trySendInviteEmail({ to: parsed.email, name: `${parsed.first} ${parsed.last}`, role: 'employee', inviteUrl, joinUrl, inviteCode })
+        const ctxMeta = await getInviteEmailContext(sql, tok.hash)
+        const emailSent = await trySendInviteEmail({
+          to: parsed.email,
+          name: `${parsed.first} ${parsed.last}`,
+          orgName: ctxMeta.orgName,
+          role: 'employee',
+          inviteUrl,
+          joinUrl,
+          inviteCode,
+          origin: request.headers.get('origin') || new URL(request.url).origin,
+        })
         if (emailSent) {
           await sql.transaction([
             sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
@@ -272,7 +392,16 @@ export default async function handler(request: Request): Promise<Response> {
         const inviteCode = await attachUniqueInviteCode(sql, identity.subject, organizationId, meta?.invite_id)
         const inviteUrl = buildInviteUrl(request, tok.raw)
         const joinUrl = buildJoinUrl(request)
-        const emailSent = await trySendInviteEmail({ to: parsed.email, role: parsed.role, inviteUrl, joinUrl, inviteCode })
+        const ctxMeta = await getInviteEmailContext(sql, tok.hash)
+        const emailSent = await trySendInviteEmail({
+          to: parsed.email,
+          orgName: ctxMeta.orgName,
+          role: parsed.role,
+          inviteUrl,
+          joinUrl,
+          inviteCode,
+          origin: request.headers.get('origin') || new URL(request.url).origin,
+        })
         if (emailSent) {
           await sql.transaction([
             sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
@@ -318,8 +447,19 @@ export default async function handler(request: Request): Promise<Response> {
       const joinUrl = buildJoinUrl(request)
       const recipientEmail = meta?.email ?? ''
       const role = meta?.role ?? (kind === 'employee' ? 'employee' : 'member')
+      const ctxMeta = recipientEmail ? await getInviteEmailContext(sql, tok.hash) : {}
+      const fullName = [ctxMeta.firstName, ctxMeta.lastName].filter(Boolean).join(' ') || undefined
       const emailSent = recipientEmail
-        ? await trySendInviteEmail({ to: recipientEmail, role, inviteUrl, joinUrl, inviteCode })
+        ? await trySendInviteEmail({
+          to: recipientEmail,
+          name: fullName,
+          orgName: ctxMeta.orgName,
+          role,
+          inviteUrl,
+          joinUrl,
+          inviteCode,
+          origin: request.headers.get('origin') || new URL(request.url).origin,
+        })
         : false
       if (emailSent) {
         await sql.transaction([
