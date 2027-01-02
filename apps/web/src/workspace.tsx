@@ -187,7 +187,8 @@ const todayIso = () => new Date().toISOString().slice(0, 10)
 function Chip({ value }: { value: string }) {
   const tone = value === 'accepted' || value === 'approved' || value === 'active' || value === 'low' ? 'ok'
     : value === 'rejected' || value === 'declined' || value === 'high' || value === 'revoked' || value === 'suspended' ? 'bad'
-      : value === 'review' || value === 'pending' || value === 'medium' || value === 'invited' || value === 'trial' ? 'warn' : 'neutral'
+      : value === 'review' || value === 'pending' || value === 'medium' || value === 'invited' || value === 'trial' ? 'warn'
+        : 'neutral'
   return <span className={`wk-chip wk-${tone}`}>{value.replace(/_/g, ' ')}</span>
 }
 
@@ -1972,62 +1973,299 @@ function Attendance({ ctx, onlyReview }: { ctx: Ctx; onlyReview: boolean }) {
   )
 }
 
-/* ---------------- Early leave ---------------- */
+/* ---------------- Early leave (Employee + Organisation) ---------------- */
+function formatDayDate(iso?: string): string {
+  if (!iso) return ''
+  const [y, m, d] = iso.split('-').map(Number)
+  if (!y || !m || !d) return iso
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-GB', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  })
+}
+
+function addDaysIso(offset: number): string {
+  const dt = new Date()
+  dt.setUTCDate(dt.getUTCDate() + offset)
+  return dt.toISOString().slice(0, 10)
+}
+
+function nextMondayIso(): string {
+  const dt = new Date()
+  const dow = dt.getUTCDay() // 0 = Sun, 1 = Mon, ...
+  const delta = dow === 1 ? 7 : (8 - dow) % 7
+  dt.setUTCDate(dt.getUTCDate() + delta)
+  return dt.toISOString().slice(0, 10)
+}
+
 function EarlyLeave({ ctx }: { ctx: Ctx }) {
   const { data, error, loading, reload } = useLoad<Row[]>(ctx, 'earlyLeave')
-  const act = useAction(ctx, () => void reload())
   const [reason, setReason] = useState('')
   const [date, setDate] = useState(todayIso())
+  const [leaveTime, setLeaveTime] = useState('')
+  const [filter, setFilter] = useState<'all' | 'pending' | 'approved' | 'declined' | 'cancelled'>('all')
   const [why, setWhy] = useState<Record<string, string>>({})
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [formBusy, setFormBusy] = useState(false)
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null)
+  const [listFeedback, setListFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const approver = APPROVERS.includes(ctx.role)
 
+  const rows = data ?? []
+  const pendingCount = rows.filter(r => r.status === 'pending').length
+  const approvedCount = rows.filter(r => r.status === 'approved').length
+  const declinedCount = rows.filter(r => r.status === 'declined').length
+  const visible = filter === 'all' ? rows : rows.filter(r => r.status === filter)
+
+  const submitRequest = async (e: FormEvent) => {
+    e.preventDefault()
+    setFeedback(null); setFormBusy(true)
+    try {
+      await api(ctx, 'requestEarlyLeave', {
+        workDate: date,
+        reason: reason.trim(),
+        leaveTime: leaveTime.trim() || null,
+      })
+      setReason('')
+      setLeaveTime('')
+      setFeedback({ ok: true, text: `Request submitted for ${formatDayDate(date)}.` })
+      clearOrgCache(ctx.organizationId)
+      await reload()
+    } catch (err) {
+      setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Could not send request.' })
+    } finally {
+      setFormBusy(false)
+    }
+  }
+
+  const cancelRequest = async (r: Row) => {
+    setBusyId(r.id); setListFeedback(null)
+    try {
+      await api(ctx, 'cancelEarlyLeave', { requestId: r.id })
+      setListFeedback({ ok: true, text: `Cancelled request for ${formatDayDate(r.date)}.` })
+      clearOrgCache(ctx.organizationId)
+      await reload()
+    } catch (err) {
+      setListFeedback({ ok: false, text: err instanceof Error ? err.message : 'Could not cancel request.' })
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const decide = async (r: Row, approve: boolean) => {
+    const note = (why[r.id] ?? '').trim()
+    if (!approve && note.length < 3) {
+      setListFeedback({ ok: false, text: `Add a short note before declining ${r.employee}'s request.` })
+      return
+    }
+    setBusyId(r.id); setListFeedback(null)
+    try {
+      const out = await api<{ emailSent?: boolean }>(ctx, 'decideEarlyLeave', {
+        requestId: r.id,
+        approve,
+        reason: note || null,
+      })
+      const base = approve ? `Approved ${r.employee}'s early leave` : `Declined ${r.employee}'s early leave`
+      setListFeedback({ ok: true, text: out?.emailSent ? `${base} · email sent.` : `${base}.` })
+      setWhy(prev => {
+        const next = { ...prev }
+        delete next[r.id]
+        return next
+      })
+      clearOrgCache(ctx.organizationId)
+      await reload()
+    } catch (err) {
+      setListFeedback({ ok: false, text: err instanceof Error ? err.message : 'Could not update request.' })
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const todayStr = todayIso()
+  const tomorrowStr = addDaysIso(1)
+  const monStr = nextMondayIso()
+
   return (
-    <>
+    <div className="el-stack">
       {ctx.role === 'employee' && (
         <Card title="Request early leave">
-          <form className="wk-form wk-inline" onSubmit={e => { e.preventDefault(); void act.run('requestEarlyLeave', { workDate: date, reason }, 'Request sent').then(ok => ok && setReason('')) }}>
-            <Field label="Date"><input type="date" required value={date} onChange={e => setDate(e.target.value)} /></Field>
-            <Field label="Reason"><input required minLength={3} maxLength={500} value={reason} onChange={e => setReason(e.target.value)} /></Field>
-            <button className="wk-btn" disabled={act.busy}>Send</button>
+          <form className="el-form" onSubmit={e => void submitRequest(e)}>
+            <div className="el-quick-days" role="group" aria-label="Quick date selection">
+              {([[todayStr, 'Today'], [tomorrowStr, 'Tomorrow'], [monStr, 'Next Mon']] as const).map(([val, lbl]) => (
+                <button
+                  key={val}
+                  type="button"
+                  className={`radius-pill ${date === val ? 'on' : ''}`}
+                  onClick={() => setDate(val)}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+            <div className="el-form-grid">
+              <Field label={`Date (${formatDayDate(date)})`}>
+                <input type="date" required value={date} onChange={e => setDate(e.target.value)} />
+              </Field>
+              <Field label="Leaving at (optional)">
+                <input type="time" value={leaveTime} onChange={e => setLeaveTime(e.target.value)} />
+              </Field>
+            </div>
+            <Field label={`Reason (${reason.length}/500)`}>
+              <textarea
+                rows={2}
+                required
+                minLength={3}
+                maxLength={500}
+                placeholder="Briefly explain why you need to leave early"
+                value={reason}
+                onChange={e => setReason(e.target.value)}
+              />
+            </Field>
+            <div className="wk-actions">
+              <button className="wk-btn" disabled={formBusy || reason.trim().length < 3}>
+                {formBusy ? 'Sending…' : 'Send request'}
+              </button>
+            </div>
           </form>
-          <Msg msg={act.msg} />
+          <Msg msg={feedback} />
         </Card>
       )}
-      <Card title={approver ? 'Requests' : 'My requests'}>
-        <State loading={loading} error={error} />
-        {approver && <Msg msg={act.msg} />}
-        {data && (data.length ? (
-          <div className="wk-scroll">
-            <table className="wk-table">
-              <thead><tr><th>Employee</th><th>Date</th><th>Reason</th><th>Status</th>{approver && <th />}</tr></thead>
-              <tbody>
-                {data.map(r => (
-                  <tr key={r.id}>
-                    <td>{r.employee}</td>
-                    <td className="mono">{r.date}</td>
-                    <td>{r.reason}{r.decision_reason ? ` — ${r.decision_reason}` : ''}</td>
-                    <td><Chip value={r.status} /></td>
-                    {approver && (
-                      <td className="wk-decide">
-                        {r.status === 'pending' && (
-                          <>
-                            <input aria-label="Reason" placeholder="Reason" value={why[r.id] ?? ''} onChange={e => setWhy({ ...why, [r.id]: e.target.value })} />
-                            <div className="wk-btn-row">
-                              <button className="wk-btn wk-small" disabled={act.busy || (why[r.id] ?? '').trim().length < 3} onClick={() => void act.run('decideEarlyLeave', { requestId: r.id, approve: true, reason: why[r.id] }, 'Approved')}>Approve</button>
-                              <button className="wk-btn wk-ghost wk-small" disabled={act.busy || (why[r.id] ?? '').trim().length < 3} onClick={() => void act.run('decideEarlyLeave', { requestId: r.id, approve: false, reason: why[r.id] }, 'Declined')}>Decline</button>
-                            </div>
-                          </>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+
+      {data && (
+        <div className="el-summary">
+          <button type="button" className={`el-stat ${filter === 'pending' ? 'on' : ''}`} onClick={() => setFilter(filter === 'pending' ? 'all' : 'pending')}>
+            <span>Pending</span>
+            <b>{pendingCount}</b>
+          </button>
+          <button type="button" className={`el-stat el-stat-ok ${filter === 'approved' ? 'on' : ''}`} onClick={() => setFilter(filter === 'approved' ? 'all' : 'approved')}>
+            <span>Approved</span>
+            <b>{approvedCount}</b>
+          </button>
+          <button type="button" className={`el-stat el-stat-bad ${filter === 'declined' ? 'on' : ''}`} onClick={() => setFilter(filter === 'declined' ? 'all' : 'declined')}>
+            <span>Declined</span>
+            <b>{declinedCount}</b>
+          </button>
+        </div>
+      )}
+
+      <Card
+        title={approver ? 'Early leave requests' : 'My requests'}
+        action={data && rows.length > 0 ? (
+          <div className="el-filters" role="tablist" aria-label="Filter requests">
+            {(['all', 'pending', 'approved', 'declined', 'cancelled'] as const).map(tab => (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                aria-selected={filter === tab}
+                className={`el-tab ${filter === tab ? 'on' : ''}`}
+                onClick={() => setFilter(tab)}
+              >
+                {tab.charAt(0).toUpperCase() + tab.slice(1)}
+              </button>
+            ))}
           </div>
-        ) : <Empty text="No requests" />)}
+        ) : undefined}
+      >
+        <State loading={loading} error={error} />
+        <Msg msg={listFeedback} />
+        {data && (visible.length ? (
+          <div className="el-list">
+            {visible.map(r => {
+              const isPending = r.status === 'pending'
+              const isBusy = busyId === r.id
+              const noteVal = why[r.id] ?? ''
+              return (
+                <article key={r.id} className={`el-item el-item-${r.status}`}>
+                  <div className="el-item-main">
+                    <div className="el-item-head">
+                      <div className="el-who">
+                        <b>{r.employee}</b>
+                        {(r.employee_number || r.department) && (
+                          <span className="el-meta">
+                            {[r.employee_number, r.department].filter(Boolean).join(' · ')}
+                          </span>
+                        )}
+                      </div>
+                      <Chip value={r.status} />
+                    </div>
+
+                    <div className="el-when">
+                      <span className="mono">{formatDayDate(r.date)}</span>
+                      {r.leave_time && <span className="wk-chip wk-neutral mono">Leaving {r.leave_time}</span>}
+                      {r.created_at && <small className="el-sent">Sent {fmt(r.created_at)}</small>}
+                    </div>
+
+                    <p className="el-reason">{r.reason}</p>
+
+                    {r.decision_reason && (
+                      <div className={`el-decision-note el-note-${r.status}`}>
+                        <b>{r.status === 'approved' ? 'Approval note' : r.status === 'declined' ? 'Decline reason' : 'Note'}:</b>{' '}
+                        {r.decision_reason}
+                        {r.decided_at ? <small className="mono"> · {fmt(r.decided_at)}</small> : null}
+                      </div>
+                    )}
+                    {!r.decision_reason && r.decided_at && r.status !== 'pending' && (
+                      <small className="el-sent">
+                        {r.status === 'approved' ? 'Approved' : r.status === 'cancelled' ? 'Cancelled' : 'Updated'} {fmt(r.decided_at)}
+                      </small>
+                    )}
+                  </div>
+
+                  {approver && isPending && (
+                    <div className="el-item-actions">
+                      <label className="wk-field">
+                        <span>Manager note <small style={{ fontWeight: 400, color: 'var(--ink-muted)' }}>(optional to approve)</small></span>
+                        <input
+                          maxLength={500}
+                          placeholder="Add a note (required to decline)"
+                          value={noteVal}
+                          onChange={e => setWhy(prev => ({ ...prev, [r.id]: e.target.value }))}
+                        />
+                      </label>
+                      <div className="wk-btn-row">
+                        <button
+                          type="button"
+                          className="wk-btn wk-small"
+                          disabled={isBusy}
+                          onClick={() => void decide(r, true)}
+                        >
+                          {isBusy ? 'Saving…' : 'Approve'}
+                        </button>
+                        <button
+                          type="button"
+                          className="wk-btn wk-ghost wk-small"
+                          disabled={isBusy}
+                          onClick={() => void decide(r, false)}
+                        >
+                          Decline
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {!approver && isPending && (
+                    <div className="el-item-actions el-item-actions-end">
+                      <button
+                        type="button"
+                        className="wk-btn wk-ghost wk-small"
+                        disabled={isBusy}
+                        onClick={() => void cancelRequest(r)}
+                      >
+                        {isBusy ? 'Cancelling…' : 'Cancel request'}
+                      </button>
+                    </div>
+                  )}
+                </article>
+              )
+            })}
+          </div>
+        ) : <Empty text={filter === 'all' ? 'No early leave requests yet' : `No ${filter} requests`} />)}
       </Card>
-    </>
+    </div>
   )
 }
 

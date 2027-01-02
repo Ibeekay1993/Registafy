@@ -1607,3 +1607,111 @@ button, input, select { font-family: inherit; }
   border: 1.5px solid #ffffff;
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.25);
 }
+
+/* ---------------- Early Leave Redesign ---------------- */
+.el-stack { display: grid; gap: 16px; }
+.el-form { display: grid; gap: 12px; }
+.el-quick-days { display: flex; flex-wrap: wrap; gap: 8px; }
+.el-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.el-form textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--ink);
+  background: var(--surface);
+  resize: vertical;
+  min-height: 68px;
+}
+.el-form textarea:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
+
+.el-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.el-stat {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+}
+.el-stat span { font-size: 13px; color: var(--ink-muted); font-weight: 500; }
+.el-stat b { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.el-stat:hover { background: var(--surface-subtle); }
+.el-stat.on { border-color: var(--brand); background: #eff6ff; }
+.el-stat-ok b { color: var(--ok-ink); }
+.el-stat-bad b { color: var(--bad-ink); }
+
+.el-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.el-tab {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.el-tab.on { background: var(--ink); color: #ffffff; border-color: var(--ink); }
+
+.el-list { display: grid; gap: 12px; }
+.el-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 320px);
+  gap: 16px;
+  align-items: start;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.el-item-pending { border-left: 3px solid #d97706; }
+.el-item-approved { border-left: 3px solid #16a34a; }
+.el-item-declined { border-left: 3px solid #dc2626; }
+.el-item-cancelled { border-left: 3px solid #94a3b8; opacity: 0.85; }
+.el-item:not(:has(.el-item-actions)) { grid-template-columns: minmax(0, 1fr); }
+
+.el-item-main { display: grid; gap: 8px; min-width: 0; }
+.el-item-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.el-who { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.el-who b { font-size: 15px; font-weight: 600; color: var(--ink); }
+.el-meta { font-size: 12px; color: var(--ink-muted); }
+.el-when { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--ink); }
+.el-sent { font-size: 12px; color: var(--ink-muted); }
+.el-reason { margin: 0; font-size: 14px; line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
+.el-decision-note {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.45;
+  background: var(--surface-subtle);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.el-note-approved { background: var(--ok-bg); color: var(--ok-ink); }
+.el-note-declined { background: var(--bad-bg); color: var(--bad-ink); }
+.el-item-actions {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+}
+.el-item-actions-end { background: transparent; border: none; padding: 0; justify-items: end; }
+
+@media (max-width: 760px) {
+  .el-form-grid { grid-template-columns: 1fr; }
+  .el-summary { gap: 8px; }
+  .el-stat { flex-direction: column; gap: 2px; padding: 10px 12px; }
+  .el-stat b { font-size: 20px; }
+  .el-item { grid-template-columns: 1fr; padding: 14px; }
+  .el-item-actions-end { justify-items: start; }
+}

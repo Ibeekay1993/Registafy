@@ -292,6 +292,84 @@ async function trySendRoleChangedEmail(input: {
   return false
 }
 
+async function trySendEarlyLeaveEmail(input: {
+  to: string
+  employeeName?: string
+  orgName: string
+  status: 'approved' | 'declined'
+  workDate: string
+  leaveTime?: string | null
+  note?: string | null
+  origin: string
+}): Promise<boolean> {
+  const fromEmail = process.env.REGISTAFY_MAIL_FROM?.trim() || ''
+  if (!fromEmail) return false
+  const approved = input.status === 'approved'
+  const orgLabel = input.orgName.trim() || 'your organisation'
+  const first = input.employeeName?.trim().split(/\s+/)[0] || ''
+  const greeting = first ? `Hi ${first},` : 'Hello,'
+  const timeBit = input.leaveTime ? ` at ${input.leaveTime}` : ''
+  const badgeBg = approved ? '#ecfdf5' : '#fef2f2'
+  const badgeInk = approved ? '#047857' : '#b91c1c'
+  const statusTitle = approved ? 'Approved' : 'Declined'
+  const dashUrl = `${input.origin.replace(/\/+$/, '')}/employee`
+  const logoUrl = `${input.origin.replace(/\/+$/, '')}/icon-192.png`
+  const subject = `Early leave ${input.status} for ${input.workDate} — ${orgLabel}`
+  const textBody = `${greeting}\n\nYour early leave request for ${input.workDate}${timeBit} at ${orgLabel} has been ${input.status}.${input.note ? `\n\nNote from manager: ${input.note}` : ''}\n\nView details: ${dashUrl}`
+  const htmlBody = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f4f6f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#f4f6f9;padding:32px 16px">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:520px;background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden">
+        <tr><td style="padding:22px 32px;border-bottom:1px solid #eef2f6">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td valign="middle" width="36"><img src="${escapeHtml(logoUrl)}" width="28" height="28" alt="Registafy" style="display:block;border-radius:7px;border:0"></td>
+            <td valign="middle" style="font-size:17px;font-weight:700;color:#0f172a">Registafy</td>
+            <td valign="middle" align="right"><span style="display:inline-block;padding:4px 10px;border-radius:999px;background:${badgeBg};color:${badgeInk};font-size:11px;font-weight:600">${statusTitle}</span></td>
+          </tr></table>
+        </td></tr>
+        <tr><td style="padding:28px 32px">
+          <h1 style="margin:0 0 12px;font-size:21px;line-height:1.3;font-weight:700;color:#0f172a">Early leave ${escapeHtml(input.status)}</h1>
+          <p style="margin:0 0 10px;font-size:15px;line-height:1.55;color:#334155">${escapeHtml(greeting)}</p>
+          <p style="margin:0 0 16px;font-size:15px;line-height:1.55;color:#334155">Your early leave request for <strong>${escapeHtml(input.workDate)}${escapeHtml(timeBit)}</strong> at <strong>${escapeHtml(orgLabel)}</strong> has been <strong>${escapeHtml(input.status)}</strong>.</p>
+          ${input.note ? `<div style="margin:0 0 20px;padding:12px 14px;background:#f8fafc;border-left:3px solid ${badgeInk};border-radius:6px;font-size:14px;color:#334155"><strong>Manager note:</strong> ${escapeHtml(input.note)}</div>` : ''}
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td align="center" style="border-radius:8px;background:#2563eb">
+              <a href="${escapeHtml(dashUrl)}" style="display:block;padding:12px 24px;font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:8px">Open Registafy &rarr;</a>
+            </td>
+          </tr></table>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body></html>`
+  const brevoKey = process.env.BREVO_API_KEY?.trim()
+  if (brevoKey) {
+    try {
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: { 'api-key': brevoKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sender: { name: 'Registafy', email: fromEmail }, to: [{ email: input.to, ...(input.employeeName ? { name: input.employeeName } : {}) }], subject, textContent: textBody, htmlContent: htmlBody }),
+      })
+      return res.ok
+    } catch { return false }
+  }
+  const resendKey = process.env.RESEND_API_KEY?.trim() || process.env.registafy_key?.trim()
+  if (resendKey) {
+    try {
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${resendKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: `Registafy <${fromEmail}>`, to: [input.to], subject, text: textBody, html: htmlBody }),
+      })
+      return res.ok
+    } catch { return false }
+  }
+  return false
+}
+
 type Sql = ReturnType<typeof neon>
 const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> = {
   overview: (sql, o) => sql`select app.org_overview(${o}::uuid) as r`,
@@ -363,8 +441,11 @@ const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> 
   },
   reviewEvent: (sql, o, p) => sql`select app.review_attendance_event(${o}::uuid, ${uuid(p.eventId)}::uuid, ${text(p.decision, 3, 30)}, ${text(p.reason, 3, 1000)}) as r`,
   earlyLeave: (sql, o) => sql`select app.list_early_leave(${o}::uuid) as r`,
-  requestEarlyLeave: (sql, o, p) => sql`select app.request_early_leave(${o}::uuid, ${date(p.workDate)}::date, ${text(p.reason, 3, 500)}) as r`,
-  decideEarlyLeave: (sql, o, p) => sql`select app.decide_early_leave(${o}::uuid, ${uuid(p.requestId)}::uuid, ${p.approve === true}, ${text(p.reason, 3, 500)}) as r`,
+  requestEarlyLeave: (sql, o, p) => {
+    const leaveTime = p.leaveTime ? time(p.leaveTime) : null
+    return sql`select app.request_early_leave(${o}::uuid, ${date(p.workDate)}::date, ${text(p.reason, 3, 500)}, ${leaveTime}::time) as r`
+  },
+  cancelEarlyLeave: (sql, o, p) => sql`select app.cancel_early_leave(${o}::uuid, ${uuid(p.requestId)}::uuid) as r`,
   audit: (sql, o, p) => sql`select app.list_audit(${o}::uuid, ${int(p.limit ?? 50, 1, 200)}) as r`,
   myToday: (sql, o) => sql`select app.my_today(${o}::uuid) as r`,
   myUpcoming: (sql, o) => sql`select app.my_upcoming_shifts(${o}::uuid, 14) as r`,
@@ -446,6 +527,42 @@ export default async function handler(request: Request): Promise<Response> {
       const resolved = await resolveGoogleMapsLink(raw)
       if (!resolved.ok) return json({ ok: false, error: resolved.error }, resolved.status)
       return json({ ok: true, data: resolved.data })
+    }
+
+    // Special action: approve/decline early leave (optional note on approve, required on decline) + email alert.
+    if (action === 'decideEarlyLeave') {
+      let requestId: string
+      let approve: boolean
+      let reason: string | null
+      try {
+        requestId = uuid(params.requestId)
+        approve = params.approve === true
+        reason = optText(params.reason, 500)
+        if (!approve && (!reason || reason.length < 3)) {
+          return json({ ok: false, error: 'Add a short note (at least 3 characters) when declining.' }, 400)
+        }
+      } catch {
+        return json({ ok: false, error: 'Check the details you entered.' }, 400)
+      }
+      const result = await sql.transaction([
+        sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+        sql`select app.decide_early_leave(${organizationId}::uuid, ${requestId}::uuid, ${approve}, ${reason}) as r`,
+      ])
+      const meta = (result[1] as Array<{ r: { id?: string; status?: 'approved' | 'declined'; employee_email?: string; employee_name?: string; work_date?: string; leave_time?: string | null; decision_reason?: string | null; org_name?: string } }>)[0]?.r
+      let emailSent = false
+      if (meta?.employee_email && meta.status && meta.work_date) {
+        emailSent = await trySendEarlyLeaveEmail({
+          to: meta.employee_email,
+          employeeName: meta.employee_name,
+          orgName: meta.org_name || 'your organisation',
+          status: meta.status,
+          workDate: meta.work_date,
+          leaveTime: meta.leave_time,
+          note: meta.decision_reason,
+          origin: resolveCanonicalOrigin(request),
+        })
+      }
+      return json({ ok: true, data: { ...meta, emailSent } })
     }
 
     // Special action: change an existing member's role + send email + in-app notification banner.
@@ -670,6 +787,9 @@ export default async function handler(request: Request): Promise<Response> {
   } catch (error) {
     const msg = error instanceof Error ? error.message : ''
     const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : ''
+    if (msg.includes('DECLINE_REASON_REQUIRED')) return json({ ok: false, error: 'Add a short note explaining why this request is declined.' }, 400)
+    if (msg.includes('EARLY_LEAVE_DUPLICATE')) return json({ ok: false, error: 'You already have a pending early leave request for that date.' }, 409)
+    if (msg.includes('SELF_APPROVAL_FORBIDDEN')) return json({ ok: false, error: 'You cannot approve or decline your own request.' }, 403)
     if (msg.includes('FACE_LOCKED')) return json({ ok: false, error: 'Your face verification is locked. Submit a reset request for admin approval.' }, 403)
     if (msg.includes('BIOMETRIC_LOCKED')) return json({ ok: false, error: 'Your device passkey is locked. Submit a reset request for admin approval.' }, 403)
     if (msg.includes('RESET_ALREADY_PENDING')) return json({ ok: false, error: 'You already have a pending reset request.' }, 409)
