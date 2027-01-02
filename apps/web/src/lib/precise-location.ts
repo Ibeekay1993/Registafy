@@ -1,23 +1,68 @@
-// Precise location engine used by the Sites picker and the phone capture page.
+// Honest device positioning & provenance helpers used by Sites, Phone Capture, and Employee Clock-in.
 //
-// IMPORTANT: Never call getCurrentPosition({ enableHighAccuracy: false }) here — that injects a
-// ±300 m – ±2 km cell-tower / Wi-Fi estimate (far from the user's actual road/house) into the buffer!
-// Instead, we request ONLY hardware high-accuracy readings (enableHighAccuracy: true, maximumAge: 0),
-// discard coarse readings once real GPS (< 100 m) locks on, remove spatial outliers, and return the
-// accuracy-weighted mean (1 / accuracy²) of the tightest cluster.
-//
-// Also detects Android 12+ / iOS 14+ "Approximate location" browser permission immediately: when the
-// OS fuzzes location to ~300 m – 2 km, Android often emits just ONE reading (~500 m) and stops.
+// Architectural rules enforced here:
+//   1. Separation of concerns:
+//      - Device positioning (this module): samples browser Geolocation and reports honest uncertainty.
+//      - Map rendering (SiteMapPicker / LocationCapture): displays coordinates, imagery, and geofence boundary.
+//      - Reverse geocoding (reverseGeocodeLive): enriches human-readable address text ONLY; NEVER alters coordinates.
+//      - Geofencing (Postgres app.site_presence / app.record_attendance_event): enforces boundary + uncertainty rules.
+//   2. Honest uncertainty reporting:
+//      - Multi-reading averaging reduces random scatter only; it CANNOT remove systematic Wi-Fi / multipath bias.
+//      - Reported `accuracy` is `max(medianClusterSensorAccuracy, bestSensorAccuracy + clusterRmsSpread)` —
+//        never artificially smaller than the sensor's own reported uncertainty, and never fabricated for manual/URL pins.
 
-export type LocationReading = { lat: number; lng: number; accuracy: number; at: number }
+export type LocationSource =
+  | 'device_gps'
+  | 'phone_handoff'
+  | 'google_maps_pin'
+  | 'google_maps_query'
+  | 'google_maps_viewport'
+  | 'plus_code'
+  | 'geocoded_search'
+  | 'manual_pin'
+
+export const LOCATION_SOURCE_LABEL: Record<LocationSource, string> = {
+  device_gps: 'Device GPS reading',
+  phone_handoff: 'Phone GPS handoff',
+  google_maps_pin: 'Google Maps place pin',
+  google_maps_query: 'Google Maps coordinate',
+  google_maps_viewport: 'Google Maps camera view (@lat,lng)',
+  plus_code: 'Plus Code grid cell',
+  geocoded_search: 'Geocoded address/place',
+  manual_pin: 'Manual map pin',
+}
+
+export function describeLocationProvenance(source: LocationSource, accuracyM?: number | null): string {
+  if ((source === 'device_gps' || source === 'phone_handoff') && typeof accuracyM === 'number' && Number.isFinite(accuracyM)) {
+    return `${LOCATION_SOURCE_LABEL[source]} (${formatAccuracy(accuracyM)} reported sensor uncertainty)`
+  }
+  if (source === 'google_maps_viewport') {
+    return 'Google Maps camera center (@lat,lng) — may differ from the building pin; confirm visually'
+  }
+  if (source === 'google_maps_pin' || source === 'google_maps_query') {
+    return `${LOCATION_SOURCE_LABEL[source]} (no GPS uncertainty value — confirm building visually)`
+  }
+  if (source === 'plus_code') {
+    return 'Plus Code cell center (~14 m × 14 m area — confirm building visually)'
+  }
+  if (source === 'geocoded_search') {
+    return 'Geocoded text match (approximate place centroid — confirm or move onto your building)'
+  }
+  return 'Manually positioned map pin (visual selection — not a GPS measurement)'
+}
+
+export type LocationReading = { lat: number; lng: number; accuracy: number; timestamp: number }
 
 export type LocationProgress = {
   lat: number
   lng: number
-  accuracy: number // best single-reading accuracy so far (metres)
+  accuracy: number            // conservative uncertainty estimate in metres (never understated)
+  bestSensorAccuracy: number  // smallest single-reading accuracy reported by OS
+  spreadMeters: number        // RMS spatial spread across retained readings
   samples: number
   elapsedMs: number
-  coarseOnly: boolean // best reading >= 150 m -> Approximate permission or no GPS fix yet
+  latestTimestamp: number     // epoch ms of newest retained OS reading
+  coarseOnly: boolean         // best reading >= 150 m -> cell-tower / Approximate permission
 }
 
 export type LocationFix = LocationProgress & { goodSamples: number }
@@ -39,6 +84,18 @@ export function distanceMeters(aLat: number, aLng: number, bLat: number, bLng: n
   const dLng = toRad(bLng - aLng)
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(dLng / 2) ** 2
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)))
+}
+
+export function isValidCoordinatePair(lat: number, lng: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180 &&
+    !(Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001)
+  )
 }
 
 export function isLikelyDesktop(): boolean {
@@ -69,24 +126,40 @@ function weightedMean(rs: LocationReading[]): { lat: number; lng: number } {
   return { lat: lat / wSum, lng: lng / wSum }
 }
 
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+}
+
 function summarize(readings: LocationReading[], startedAt: number): LocationFix | null {
   if (readings.length === 0) return null
   const best = Math.min(...readings.map(r => r.accuracy))
-  // As soon as any real GPS reading (< 100 m) arrives, completely exclude coarse >= 150 m readings.
   const pool = best < 100 ? readings.filter(r => r.accuracy < 120) : readings
   let good = pool.filter(r => r.accuracy <= Math.max(best * 1.5, best + 6))
   const centre = weightedMean(good)
   good = good.filter(r => distanceMeters(r.lat, r.lng, centre.lat, centre.lng) <= Math.max(r.accuracy * 1.4, best * 1.8, 12))
   if (good.length === 0) good = [pool.reduce((a, b) => (a.accuracy <= b.accuracy ? a : b))]
   const mean = weightedMean(good)
+
+  // Honest conservative uncertainty: combine median sensor uncertainty of the retained cluster
+  // with observed RMS spatial scatter so we never report overly optimistic single-reading minimums.
+  const sqDistSum = good.reduce((acc, r) => acc + distanceMeters(r.lat, r.lng, mean.lat, mean.lng) ** 2, 0)
+  const rmsSpread = good.length > 1 ? Math.sqrt(sqDistSum / good.length) : 0
+  const medianSensorAcc = median(good.map(r => r.accuracy))
+  const conservativeAcc = Math.round(Math.max(medianSensorAcc, best + rmsSpread))
+  const latestTimestamp = Math.max(...good.map(r => r.timestamp))
+
   return {
     lat: mean.lat,
     lng: mean.lng,
-    accuracy: Math.round(best),
+    accuracy: Math.max(1, conservativeAcc),
+    bestSensorAccuracy: Math.round(best),
+    spreadMeters: Math.round(rmsSpread * 10) / 10,
     samples: readings.length,
     goodSamples: good.length,
     elapsedMs: Date.now() - startedAt,
-    // Even a SINGLE >= 150 m reading (like Android's ±500 m Approximate mode) is flagged as coarse!
+    latestTimestamp,
     coarseOnly: best >= 150,
   }
 }
@@ -98,9 +171,9 @@ export function capturePreciseLocation(opts: {
   targetAccuracy?: number
   signal?: AbortSignal
 } = {}): Promise<LocationFix> {
-  const minMs = opts.minMs ?? 6000
-  const maxMs = opts.maxMs ?? 24000
-  const target = opts.targetAccuracy ?? 12
+  const minMs = opts.minMs ?? 5000
+  const maxMs = opts.maxMs ?? 20000
+  const target = opts.targetAccuracy ?? 15
 
   return new Promise((resolve, reject) => {
     if (typeof window !== 'undefined' && !window.isSecureContext) {
@@ -147,26 +220,30 @@ export function capturePreciseLocation(opts: {
       const elapsed = Date.now() - startedAt
       if (elapsed >= minMs && fix.accuracy <= target && (fix.goodSamples >= 2 || elapsed >= minMs + 3500)) {
         finish()
-      } else if (elapsed >= minMs + 5000 && fix.accuracy <= 20 && fix.goodSamples >= 2) {
+      } else if (elapsed >= minMs + 5000 && fix.accuracy <= 22 && fix.goodSamples >= 2) {
         finish()
       } else if (elapsed >= 8000 && fix.coarseOnly && readings.length <= 2) {
-        // Android/iOS "Approximate Location" mode emits 1-2 ~500 m readings and never improves.
-        // Finish promptly at 8s so we can show the user the exact "Turn on Precise Location" fix or crosshair!
         finish()
       }
     }
 
     const recordReading = (pos: GeolocationPosition) => {
       if (done) return
-      if (pos.timestamp && pos.timestamp < startedAt - 15_000) return
+      const now = Date.now()
+      const ts = pos.timestamp && Number.isFinite(pos.timestamp) ? pos.timestamp : now
+      if (ts < startedAt - 15_000) return
       const acc = pos.coords.accuracy
-      if (!Number.isFinite(acc) || acc <= 0) return
-      readings.push({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: acc, at: Date.now() })
+      if (!Number.isFinite(acc) || acc <= 0 || !isValidCoordinatePair(pos.coords.latitude, pos.coords.longitude)) return
+      readings.push({
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        accuracy: acc,
+        timestamp: Math.min(ts, now),
+      })
       if (readings.length > 200) readings.shift()
       maybeFinishEarly()
     }
 
-    // Pure high-accuracy hardware GPS stream ONLY — never pollute with enableHighAccuracy: false.
     watchId = navigator.geolocation.watchPosition(
       recordReading,
       err => {
@@ -197,22 +274,21 @@ export function formatAccuracy(m: number): string {
 export function preciseLocationHelp(): string {
   const p = platformHint()
   if (p === 'android') {
-    return 'Indoors, web browsers (especially Edge) often only see the nearest cell tower (±500 m), unlike the Google Maps app which uses Google’s indoor Wi-Fi database. Stay indoors: tap "Open Google Maps" below → tap your blue dot → Share → Copy → tap "Paste location" here (or turn on Wi-Fi + Precise location in Chrome).'
+    return 'Indoors, web browsers (especially Edge) often only receive cell-tower positioning (±500 m) rather than satellite GPS or Google’s Wi-Fi database. Do not save a ±500 m estimate — either place the pin visually on your workplace building or paste your building’s Google Maps place pin and confirm it on the map.'
   }
   if (p === 'ios') {
-    return 'Indoors, mobile browsers often fall back to cell towers (±500 m) when Precise Location or Wi-Fi is off. Stay indoors: tap "Open Google Maps" below → tap your blue dot → Share → Copy → tap "Paste location" here.'
+    return 'Indoors, mobile browsers often fall back to cell-tower positioning (±500 m) when satellite view is blocked or Precise Location is off. Either place the pin visually on your workplace building or paste your building’s Google Maps place pin and confirm it on the map.'
   }
-  return 'Laptops & desktops have no GPS chip, so browsers only estimate from your internet provider or Wi-Fi. Stay at your desk: click "Open Google Maps" → right-click your building roof → click the coordinates to copy → click "Paste location".'
+  return 'Laptops & desktops have no GPS hardware, so browsers only estimate from ISP or Wi-Fi data. Place or confirm your workplace pin visually on the map before saving.'
 }
 
 export type LivePlaceLabel = {
-  cleanAddress: string // clean street/area for saving into the Site address field (no random shops/mosques)
-  streetHud: string    // primary street/neighbourhood text shown live while dragging
-  nearHint?: string    // optional nearby landmark hint so users recognize Nigerian junctions/schools while dragging
+  cleanAddress: string // enriches human-readable address label ONLY — never replaces coordinates
+  streetHud: string
+  nearHint?: string
 }
 
 export async function reverseGeocodeLive(lat: number, lng: number, signal?: AbortSignal): Promise<LivePlaceLabel | null> {
-  // 1. Fast Photon reverse lookup (~150 ms, rich OSM street + LGA + landmark data in Nigeria)
   try {
     const res = await fetch(`https://photon.komoot.io/reverse?lon=${lng.toFixed(6)}&lat=${lat.toFixed(6)}&lang=en`, { signal })
     if (res.ok) {
@@ -227,7 +303,6 @@ export async function reverseGeocodeLive(lat: number, lng: number, signal?: Abor
             city?: string
             county?: string
             state?: string
-            osm_key?: string
           }
         }>
       }
@@ -246,11 +321,7 @@ export async function reverseGeocodeLive(lat: number, lng: number, signal?: Abor
           if (dist <= 120) nearHint = `near ${p.name}`
         }
         if (hud || clean) {
-          return {
-            cleanAddress: clean || hud,
-            streetHud: hud || clean,
-            nearHint,
-          }
+          return { cleanAddress: clean || hud, streetHud: hud || clean, nearHint }
         }
       }
     }
@@ -259,7 +330,6 @@ export async function reverseGeocodeLive(lat: number, lng: number, signal?: Abor
     void err
   }
 
-  // 2. Nominatim fallback
   try {
     const res = await fetch(
       `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&lat=${lat.toFixed(6)}&lon=${lng.toFixed(6)}`,

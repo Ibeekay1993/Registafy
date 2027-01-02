@@ -233,7 +233,24 @@ const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> 
   devices: (sql, o) => sql`select app.list_devices(${o}::uuid) as r`,
   revokeDevice: (sql, o, p) => sql`select app.revoke_device(${o}::uuid, ${uuid(p.deviceId)}::uuid, ${text(p.reason, 3, 500)}) as r`,
   sites: (sql, o) => sql`select app.list_sites(${o}::uuid) as r`,
-  createSite: (sql, o, p) => sql`select app.create_site(${o}::uuid, ${text(p.name, 2, 120)}, ${optText(p.address, 200)}, ${dec(p.latitude, -90, 90)}::numeric, ${dec(p.longitude, -180, 180)}::numeric, ${int(p.radius, 25, 5000)}, ${int(p.accuracyLimit ?? 50, 5, 500)}) as r`,
+  createSite: (sql, o, p) => {
+    const allowed = ['device_gps', 'phone_handoff', 'google_maps_pin', 'google_maps_query', 'google_maps_viewport', 'plus_code', 'geocoded_search', 'manual_pin']
+    const src = typeof p.locationSource === 'string' && allowed.includes(p.locationSource) ? p.locationSource : 'manual_pin'
+    const srcAcc = (src === 'device_gps' || src === 'phone_handoff') && typeof p.sourceAccuracyM === 'number'
+      ? dec(p.sourceAccuracyM, 0.1, 5000)
+      : null
+    if (p.adminVerified !== true) throw new Error('bad')
+    return sql`select app.create_site(${o}::uuid, ${text(p.name, 2, 120)}, ${optText(p.address, 200)}, ${dec(p.latitude, -90, 90)}::numeric, ${dec(p.longitude, -180, 180)}::numeric, ${int(p.radius, 25, 5000)}, ${int(p.accuracyLimit ?? 50, 5, 500)}, ${src}, ${srcAcc}::numeric, true) as r`
+  },
+  updateSiteLocation: (sql, o, p) => {
+    const allowed = ['device_gps', 'phone_handoff', 'google_maps_pin', 'google_maps_query', 'google_maps_viewport', 'plus_code', 'geocoded_search', 'manual_pin']
+    const src = typeof p.locationSource === 'string' && allowed.includes(p.locationSource) ? p.locationSource : 'manual_pin'
+    const srcAcc = (src === 'device_gps' || src === 'phone_handoff') && typeof p.sourceAccuracyM === 'number'
+      ? dec(p.sourceAccuracyM, 0.1, 5000)
+      : null
+    if (p.adminVerified !== true) throw new Error('bad')
+    return sql`select app.update_site_location(${o}::uuid, ${uuid(p.siteId)}::uuid, ${text(p.name, 2, 120)}, ${optText(p.address, 200)}, ${dec(p.latitude, -90, 90)}::numeric, ${dec(p.longitude, -180, 180)}::numeric, ${int(p.radius, 25, 5000)}, ${int(p.accuracyLimit ?? 50, 5, 500)}, ${src}, ${srcAcc}::numeric, true) as r`
+  },
   toggleSiteStatus: (sql, o, p) => sql`select app.toggle_site_status(${o}::uuid, ${uuid(p.siteId)}::uuid, ${text(p.status, 6, 10)}) as r`,
   shifts: (sql, o) => sql`select app.list_shifts(${o}::uuid) as r`,
   defaultSchedule: (sql, o) => sql`select app.get_default_schedule(${o}::uuid) as r`,

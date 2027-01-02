@@ -27,6 +27,14 @@ import { BiometricsPanel, CameraFaceCapture, FaceProfileCard, enrollBiometric, f
 import { CustomSelect } from './components/CustomSelect'
 import { InstallAppButton } from './components/InstallAppButton'
 import { SkeletonRows } from './components/LoadingState'
+import {
+  LOCATION_SOURCE_LABEL,
+  capturePreciseLocation,
+  describeLocationProvenance,
+  formatAccuracy,
+  isValidCoordinatePair,
+  type LocationSource,
+} from './lib/precise-location'
 
 const SiteMapPicker = lazy(() => import('./components/SiteMapPicker').then(m => ({ default: m.SiteMapPicker })))
 
@@ -800,10 +808,46 @@ function Sites({ ctx }: { ctx: Ctx }) {
     void defSched.reload()
   })
   const canManage = MANAGE_PEOPLE.includes(ctx.role)
+  const [editingSiteId, setEditingSiteId] = useState<string | null>(null)
   const [f, setF] = useState({ name: '', address: '', latitude: '', longitude: '', radius: '100', accuracyLimit: '50' })
+  const [locationSource, setLocationSource] = useState<LocationSource>('manual_pin')
+  const [sourceAccuracyM, setSourceAccuracyM] = useState<number | null>(null)
+  const [adminVerified, setAdminVerified] = useState(false)
+  const [addressEditedByUser, setAddressEditedByUser] = useState(false)
   const [makeDefault, setMakeDefault] = useState(true)
   const [localMsg, setLocalMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const currentDefaultId = defSched.data?.site_id || ''
+
+  const resetForm = () => {
+    setEditingSiteId(null)
+    setF({ name: '', address: '', latitude: '', longitude: '', radius: '100', accuracyLimit: '50' })
+    setLocationSource('manual_pin')
+    setSourceAccuracyM(null)
+    setAdminVerified(false)
+    setAddressEditedByUser(false)
+  }
+
+  const beginEditSite = (s: Row) => {
+    setEditingSiteId(String(s.id))
+    setF({
+      name: String(s.name ?? ''),
+      address: String(s.address ?? ''),
+      latitude: s.latitude != null ? Number(s.latitude).toFixed(6) : '',
+      longitude: s.longitude != null ? Number(s.longitude).toFixed(6) : '',
+      radius: String(s.radius_m ?? 100),
+      accuracyLimit: String(s.accuracy_limit_m ?? 50),
+    })
+    const src = typeof s.location_source === 'string' && s.location_source in LOCATION_SOURCE_LABEL
+      ? (s.location_source as LocationSource)
+      : 'manual_pin'
+    setLocationSource(src)
+    setSourceAccuracyM(s.source_accuracy_m != null ? Number(s.source_accuracy_m) : null)
+    setAdminVerified(false)
+    setAddressEditedByUser(Boolean(s.address))
+    setMakeDefault(s.id === currentDefaultId)
+    setLocalMsg(null)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
 
   const linkAsDefault = async (siteId: string) => {
     const s = defSched.data
@@ -822,27 +866,54 @@ function Sites({ ctx }: { ctx: Ctx }) {
     )
   }
 
+  const latNum = Number(f.latitude)
+  const lngNum = Number(f.longitude)
+  const coordsValid = f.latitude.trim() !== '' && f.longitude.trim() !== '' && isValidCoordinatePair(latNum, lngNum)
+
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     setLocalMsg(null)
+    if (!coordsValid) {
+      setLocalMsg({ ok: false, text: 'Enter valid latitude (-90 to 90) and longitude (-180 to 180) coordinates.' })
+      return
+    }
+    if (!adminVerified) {
+      setLocalMsg({ ok: false, text: 'Check the confirmation box after verifying that the pin sits on your workplace building.' })
+      return
+    }
     try {
-      const created = await api<{ id?: string } | string>(ctx, 'createSite', {
+      const payload = {
         name: f.name,
         address: f.address || null,
-        latitude: Number(f.latitude),
-        longitude: Number(f.longitude),
+        latitude: latNum,
+        longitude: lngNum,
         radius: Number(f.radius),
         accuracyLimit: Number(f.accuracyLimit),
-      })
-      const createdId = typeof created === 'string' ? created : created?.id
-      if (makeDefault && createdId) {
-        await linkAsDefault(createdId)
-      } else {
-        clearOrgCache(ctx.organizationId)
-        await reload()
-        setLocalMsg({ ok: true, text: 'Site added.' })
+        locationSource,
+        sourceAccuracyM: (locationSource === 'device_gps' || locationSource === 'phone_handoff') ? sourceAccuracyM : null,
+        adminVerified: true,
       }
-      setF({ name: '', address: '', latitude: '', longitude: '', radius: '100', accuracyLimit: '50' })
+      if (editingSiteId) {
+        await api(ctx, 'updateSiteLocation', { siteId: editingSiteId, ...payload })
+        if (makeDefault) {
+          await linkAsDefault(editingSiteId)
+        } else {
+          clearOrgCache(ctx.organizationId)
+          await reload()
+          setLocalMsg({ ok: true, text: 'Workplace site coordinates updated and verified.' })
+        }
+      } else {
+        const created = await api<{ id?: string } | string>(ctx, 'createSite', payload)
+        const createdId = typeof created === 'string' ? created : created?.id
+        if (makeDefault && createdId) {
+          await linkAsDefault(createdId)
+        } else {
+          clearOrgCache(ctx.organizationId)
+          await reload()
+          setLocalMsg({ ok: true, text: 'Site verified and added.' })
+        }
+      }
+      resetForm()
     } catch (err) {
       setLocalMsg({ ok: false, text: err instanceof Error ? err.message : 'Could not save site. Check coordinates and try again.' })
     }
@@ -851,24 +922,29 @@ function Sites({ ctx }: { ctx: Ctx }) {
   return (
     <>
       {canManage && (
-        <Card title="Set office location & geofence">
+        <Card
+          title={editingSiteId ? 'Update & verify workplace location' : 'Set office location & geofence'}
+          action={editingSiteId ? (
+            <button type="button" className="wk-btn wk-ghost wk-small" onClick={resetForm}>
+              Cancel edit
+            </button>
+          ) : undefined}
+        >
           <details className="map-guide">
-            <summary>Why laptops &amp; mobile browsers differ indoors — and how to pin from your desk</summary>
+            <summary>How workplace location &amp; geofencing work</summary>
             <div className="map-guide-grid">
               <div>
-                <b>Best indoors (Laptop or Phone · ~1 m)</b>
+                <b>1 · Select your building coordinates</b>
                 <ol>
-                  <li>Click <b>1. Open Google Maps</b> below (Google Maps uses Google’s indoor Wi-Fi router database &amp; latest satellite roofs).</li>
-                  <li><b>Laptop:</b> right-click your exact building → click the top coordinates. <b>Phone:</b> tap your blue dot → <b>Share → Copy</b>.</li>
-                  <li>Click <b>2. Paste location</b> — it pins your exact building without leaving your chair.</li>
+                  <li>Click <b>1. Open Google Maps</b> → right-click your building (or long-press → Share → Copy on phone) → click <b>2. Paste location</b>.</li>
+                  <li>Or search your street/area and position the pin visually with <b>Aim crosshair</b>.</li>
                 </ol>
               </div>
               <div>
-                <b>Visual aiming inside Registafy</b>
+                <b>2 · Verify provenance &amp; boundary separately</b>
                 <ol>
-                  <li>Type your street or area in the search box (live Nigeria suggestions appear as you type).</li>
-                  <li>Click <b>Aim crosshair</b> and slide the map so your building sits under the center pin (live street name updates at the top).</li>
-                  <li>Click <b>Lock pin here</b>.</li>
+                  <li>Reverse-geocoded street names only fill the address label — they never move your coordinates.</li>
+                  <li><b>Geofence radius</b> defines your workplace boundary; <b>Max employee GPS error</b> rejects poor clock-in fixes separately.</li>
                 </ol>
               </div>
             </div>
@@ -882,21 +958,41 @@ function Sites({ ctx }: { ctx: Ctx }) {
                 longitude={f.longitude}
                 radius={Number(f.radius) || 100}
                 address={f.address}
+                locationSource={locationSource}
+                sourceAccuracyM={sourceAccuracyM}
                 timezone={overview.data?.organization?.timezone || 'Africa/Lagos'}
-                onPick={({ lat, lng, address }) => setF(prev => ({
-                  ...prev,
-                  latitude: lat.toFixed(6),
-                  longitude: lng.toFixed(6),
-                  ...(address !== undefined ? { address: address.slice(0, 200) } : {}),
-                }))}
+                onPick={({ lat, lng, source, accuracyM }) => {
+                  setF(prev => ({
+                    ...prev,
+                    latitude: lat.toFixed(6),
+                    longitude: lng.toFixed(6),
+                    ...(addressEditedByUser ? {} : { address: '' }),
+                  }))
+                  setLocationSource(source)
+                  setSourceAccuracyM(accuracyM)
+                  setAdminVerified(false)
+                }}
+                onAddressSuggestion={suggested => {
+                  // Reverse geocoding enriches the address label ONLY when the admin has not typed a custom address.
+                  setF(prev => (addressEditedByUser ? prev : { ...prev, address: suggested.slice(0, 200) }))
+                }}
               />
             </Suspense>
 
             <Field label="Site name"><input required value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="e.g. Main office" /></Field>
-            <Field label="Address (auto-filled when you pin)"><input value={f.address} onChange={e => setF({ ...f, address: e.target.value })} placeholder="Auto-filled from map pin" /></Field>
+            <Field label="Address label (display only — does not alter coordinates)">
+              <input
+                value={f.address}
+                onChange={e => {
+                  setAddressEditedByUser(e.target.value.trim().length > 0)
+                  setF({ ...f, address: e.target.value })
+                }}
+                placeholder="Auto-suggested from map pin, or type your workplace address"
+              />
+            </Field>
 
             <div className="wk-field" style={{ gridColumn: '1 / -1' }}>
-              <span>Geofence radius</span>
+              <span>Workplace geofence radius (authorised boundary)</span>
               <div className="radius-pills">
                 {([[50, '50 m · Small office'], [100, '100 m · Compound (Best)'], [150, '150 m · Multi-floor'], [250, '250 m · Large campus']] as const).map(([val, lbl]) => (
                   <button
@@ -910,26 +1006,89 @@ function Sites({ ctx }: { ctx: Ctx }) {
                 ))}
               </div>
               <small className="wk-hint" style={{ fontSize: 12 }}>
-                5–10 m is too tight indoors (concrete roofs drift phone GPS by 15–40 m). 50–100 m keeps staff on the premises without false rejections.
+                Defines the physical premises boundary. Employee GPS uncertainty is checked separately against Max employee GPS error (±{f.accuracyLimit} m).
               </small>
             </div>
 
             <details className="coords-details" style={{ gridColumn: '1 / -1' }}>
-              <summary>Edit coordinates &amp; GPS limit manually</summary>
+              <summary>Edit coordinates &amp; employee GPS uncertainty limit manually</summary>
               <div className="wk-form" style={{ marginTop: 10 }}>
-                <Field label="Latitude"><input required inputMode="decimal" value={f.latitude} onChange={e => setF({ ...f, latitude: e.target.value })} placeholder="7.377500" /></Field>
-                <Field label="Longitude"><input required inputMode="decimal" value={f.longitude} onChange={e => setF({ ...f, longitude: e.target.value })} placeholder="3.947000" /></Field>
-                <Field label="Radius (m)"><input required type="number" min={25} max={5000} value={f.radius} onChange={e => setF({ ...f, radius: e.target.value })} /></Field>
-                <Field label="Max GPS error (m)"><input required type="number" min={5} max={500} value={f.accuracyLimit} onChange={e => setF({ ...f, accuracyLimit: e.target.value })} /></Field>
+                <Field label="Latitude">
+                  <input
+                    required
+                    inputMode="decimal"
+                    value={f.latitude}
+                    onChange={e => {
+                      setF({ ...f, latitude: e.target.value })
+                      setLocationSource('manual_pin')
+                      setSourceAccuracyM(null)
+                      setAdminVerified(false)
+                    }}
+                    placeholder="7.377500"
+                  />
+                </Field>
+                <Field label="Longitude">
+                  <input
+                    required
+                    inputMode="decimal"
+                    value={f.longitude}
+                    onChange={e => {
+                      setF({ ...f, longitude: e.target.value })
+                      setLocationSource('manual_pin')
+                      setSourceAccuracyM(null)
+                      setAdminVerified(false)
+                    }}
+                    placeholder="3.947000"
+                  />
+                </Field>
+                <Field label="Geofence radius (m)"><input required type="number" min={25} max={5000} value={f.radius} onChange={e => setF({ ...f, radius: e.target.value })} /></Field>
+                <Field label="Max employee GPS error (m)"><input required type="number" min={5} max={500} value={f.accuracyLimit} onChange={e => setF({ ...f, accuracyLimit: e.target.value })} /></Field>
               </div>
             </details>
 
+            {coordsValid && (
+              <div className="site-verify-box" style={{ gridColumn: '1 / -1' }}>
+                <b>Verify selected workplace coordinates before saving</b>
+                <div className="site-verify-grid">
+                  <div>
+                    <span>Coordinates (exact stored values)</span>
+                    <b className="mono">{latNum.toFixed(6)}, {lngNum.toFixed(6)}</b>
+                  </div>
+                  <div>
+                    <span>Acquisition source</span>
+                    <b>{LOCATION_SOURCE_LABEL[locationSource]}</b>
+                  </div>
+                  <div>
+                    <span>Source GPS uncertainty</span>
+                    <b>
+                      {(locationSource === 'device_gps' || locationSource === 'phone_handoff') && sourceAccuracyM != null
+                        ? formatAccuracy(sourceAccuracyM)
+                        : 'Not a GPS reading'}
+                    </b>
+                  </div>
+                  <div>
+                    <span>Boundary vs clock-in GPS limit</span>
+                    <b className="mono">{f.radius} m fence · ±{f.accuracyLimit} m max error</b>
+                  </div>
+                </div>
+                <small className="wk-hint" style={{ margin: 0 }}>
+                  {describeLocationProvenance(locationSource, sourceAccuracyM)}
+                </small>
+                <label className="bio-consent" style={{ marginTop: 4 }}>
+                  <input type="checkbox" checked={adminVerified} onChange={e => setAdminVerified(e.target.checked)} />
+                  <span><b>I have verified on the map that these coordinates sit on our workplace building/premises</b></span>
+                </label>
+              </div>
+            )}
+
             <label className="bio-consent" style={{ gridColumn: '1 / -1' }}>
               <input type="checkbox" checked={makeDefault} onChange={e => setMakeDefault(e.target.checked)} />
-              <span><b>Set as Default site for Standard hours</b> (activates GPS geofencing right away)</span>
+              <span><b>Set as Default site for Standard hours</b> (enforces this geofence at clock-in)</span>
             </label>
             <div className="wk-actions">
-              <button className="wk-btn" disabled={act.busy || !f.latitude || !f.longitude}>Save site &amp; activate geofence</button>
+              <button className="wk-btn" disabled={act.busy || !coordsValid || !adminVerified}>
+                {editingSiteId ? 'Update verified site' : 'Save verified site & activate geofence'}
+              </button>
             </div>
           </form>
           <Msg msg={localMsg ?? act.msg} />
@@ -940,15 +1099,30 @@ function Sites({ ctx }: { ctx: Ctx }) {
         {data && (data.length ? (
           <div className="wk-scroll">
             <table className="wk-table">
-              <thead><tr><th>Name</th><th>Address</th><th>Radius</th><th>GPS limit</th><th>Status</th>{canManage && <th />}</tr></thead>
+              <thead><tr><th>Name</th><th>Coordinates &amp; source</th><th>Address</th><th>Fence</th><th>GPS limit</th><th>Status</th>{canManage && <th />}</tr></thead>
               <tbody>
                 {data.map(s => {
                   const isDefault = s.id === currentDefaultId
+                  const srcKey = typeof s.location_source === 'string' && s.location_source in LOCATION_SOURCE_LABEL
+                    ? (s.location_source as LocationSource)
+                    : 'manual_pin'
                   return (
                     <tr key={s.id}>
                       <td>
                         {s.name}
                         {isDefault && <span className="wk-chip wk-ok" style={{ marginLeft: 8 }}>Default</span>}
+                      </td>
+                      <td>
+                        {s.latitude != null && s.longitude != null ? (
+                          <div style={{ display: 'grid', gap: 2 }}>
+                            <span className="mono" style={{ fontSize: 12 }}>{Number(s.latitude).toFixed(6)}, {Number(s.longitude).toFixed(6)}</span>
+                            <small style={{ color: 'var(--ink-muted)', fontSize: 11.5 }}>
+                              {LOCATION_SOURCE_LABEL[srcKey]}
+                              {s.source_accuracy_m != null ? ` (${formatAccuracy(Number(s.source_accuracy_m))})` : ''}
+                              {s.admin_verified ? ' · Verified' : ''}
+                            </small>
+                          </div>
+                        ) : 'Not set'}
                       </td>
                       <td>{s.address ?? ''}</td>
                       <td className="mono">{s.radius_m ? `${s.radius_m} m` : s.polygon ? 'Polygon' : 'Not set'}</td>
@@ -957,6 +1131,13 @@ function Sites({ ctx }: { ctx: Ctx }) {
                       {canManage && (
                         <td className="wk-align-right">
                           <div className="wk-btn-row">
+                            <button
+                              className="wk-btn wk-ghost wk-small"
+                              disabled={act.busy}
+                              onClick={() => beginEditSite(s)}
+                            >
+                              Edit location
+                            </button>
                             {s.status === 'active' && !isDefault && (
                               <button
                                 className="wk-btn wk-ghost wk-small"
@@ -1808,11 +1989,13 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
     setBusy(true); setResult(null)
     try {
       if (!navigator.onLine) throw new Error('You are offline. Nothing was recorded.')
-      const pos = await new Promise<GeolocationPosition>((resolve, reject) =>
-        navigator.geolocation
-          ? navigator.geolocation.getCurrentPosition(resolve, () => reject(new Error('Allow location access to clock in.')), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
-          : reject(new Error('Location is unavailable in this browser.')),
-      )
+      const fix = await capturePreciseLocation({
+        minMs: 2500,
+        maxMs: 12000,
+        targetAccuracy: 20,
+      }).catch(() => {
+        throw new Error('Allow location access to clock in.')
+      })
 
       const response = await fetch('/api/attendance-event', {
         method: 'POST',
@@ -1824,10 +2007,10 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
           eventType,
           idempotencyKey: crypto.randomUUID(),
           source: 'web',
-          latitude: pos.coords.latitude,
-          longitude: pos.coords.longitude,
-          accuracyM: pos.coords.accuracy,
-          locationCapturedAt: new Date(pos.timestamp).toISOString(),
+          latitude: fix.lat,
+          longitude: fix.lng,
+          accuracyM: fix.accuracy,
+          locationCapturedAt: new Date(fix.latestTimestamp).toISOString(),
           clientCapturedAt: new Date().toISOString(),
           clockOffsetS: 0,
           offline: false,

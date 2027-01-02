@@ -1,5 +1,8 @@
 // Shared SSRF-safe Google Maps short/full link coordinate extractor.
 // Strictly allow-lists HTTPS Google Maps hosts on the initial URL and every redirect hop.
+// Distinguishes exact place/pin markers (!3d/!4d) from query coordinates (?q=) and map-camera viewports (@lat,lng).
+
+export type MapsCoordKind = 'pin' | 'query' | 'viewport'
 
 const ALLOWED_EXACT_HOSTS = new Set([
   'maps.app.goo.gl',
@@ -22,7 +25,7 @@ export function isAllowedMapsHost(host: string, pathname: string): boolean {
   return false
 }
 
-export function parseMapsUrlCoords(u: string): { lat: number; lng: number } | null {
+export function parseMapsUrlCoords(u: string): { lat: number; lng: number; coordKind: MapsCoordKind } | null {
   let decoded = u
   try { decoded = decodeURIComponent(u) } catch { /* keep raw */ }
   const ok = (lat: number, lng: number) =>
@@ -30,25 +33,29 @@ export function parseMapsUrlCoords(u: string): { lat: number; lng: number } | nu
     Math.abs(lat) <= 90 && Math.abs(lng) <= 180 &&
     !(Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001)
 
+  // 1. Exact place/building pin (!3dLAT!4dLNG)
   const pin3d = decoded.match(/!3d(-?\d{1,2}\.\d{3,})!4d(-?\d{1,3}\.\d{3,})/)
   if (pin3d) {
     const lat = Number(pin3d[1]), lng = Number(pin3d[2])
-    if (ok(lat, lng)) return { lat, lng }
+    if (ok(lat, lng)) return { lat, lng, coordKind: 'pin' }
   }
+  // 2. Explicit query / search / markers parameter
   const qp = decoded.match(/[?&](?:q|query|ll|center|destination|markers)=(?:loc:|color:[a-z]+\|)?(-?\d{1,2}\.\d{3,})[,\s+|]+(-?\d{1,3}\.\d{3,})/)
   if (qp) {
     const lat = Number(qp[1]), lng = Number(qp[2])
-    if (ok(lat, lng)) return { lat, lng }
+    if (ok(lat, lng)) return { lat, lng, coordKind: 'query' }
   }
+  // 3. /maps/search/lat,lng or /maps/place/lat,lng
   const pathCoord = decoded.match(/\/maps\/(?:search|place)\/(-?\d{1,2}\.\d{3,})[,\s+|]+(-?\d{1,3}\.\d{3,})/)
   if (pathCoord) {
     const lat = Number(pathCoord[1]), lng = Number(pathCoord[2])
-    if (ok(lat, lng)) return { lat, lng }
+    if (ok(lat, lng)) return { lat, lng, coordKind: 'query' }
   }
+  // 4. Map camera viewport center (@lat,lng) — may differ from the intended building pin!
   const at = decoded.match(/@(-?\d{1,2}\.\d{3,}),(-?\d{1,3}\.\d{3,})/)
   if (at) {
     const lat = Number(at[1]), lng = Number(at[2])
-    if (ok(lat, lng)) return { lat, lng }
+    if (ok(lat, lng)) return { lat, lng, coordKind: 'viewport' }
   }
   return null
 }
@@ -61,7 +68,7 @@ function extractPlusCode(u: string): string | null {
 }
 
 export async function resolveGoogleMapsLink(rawUrl: string): Promise<
-  | { ok: true; status: 200; data: { lat: number | null; lng: number | null; url: string; plusCode: string | null } }
+  | { ok: true; status: 200; data: { lat: number | null; lng: number | null; coordKind: MapsCoordKind | null; url: string; plusCode: string | null } }
   | { ok: false; status: number; error: string }
 > {
   const raw = rawUrl.trim()
@@ -117,18 +124,29 @@ export async function resolveGoogleMapsLink(rawUrl: string): Promise<
         }
         await reader.cancel().catch(() => undefined)
       }
-      const ogCenter = html.match(/center=(-?\d{1,2}\.\d{3,})(?:%2C|,)(-?\d{1,3}\.\d{3,})/)
-        || html.match(/!3d(-?\d{1,2}\.\d{3,})!4d(-?\d{1,3}\.\d{3,})/)
+      const htmlPin = html.match(/!3d(-?\d{1,2}\.\d{3,})!4d(-?\d{1,3}\.\d{3,})/)
+      const ogCenter = htmlPin
+        || html.match(/center=(-?\d{1,2}\.\d{3,})(?:%2C|,)(-?\d{1,3}\.\d{3,})/)
         || html.match(/\[null,null,(-?\d{1,2}\.\d{4,}),(-?\d{1,3}\.\d{4,})\]/)
       if (ogCenter) {
         const lat = Number(ogCenter[1]), lng = Number(ogCenter[2])
         if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001)) {
-          return { ok: true, status: 200, data: { lat, lng, url: current.href, plusCode: extractPlusCode(current.href) || extractPlusCode(html) } }
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              lat,
+              lng,
+              coordKind: htmlPin ? 'pin' : 'viewport',
+              url: current.href,
+              plusCode: extractPlusCode(current.href) || extractPlusCode(html),
+            },
+          }
         }
       }
       const code = extractPlusCode(current.href) || extractPlusCode(html)
       if (code) {
-        return { ok: true, status: 200, data: { lat: null, lng: null, url: current.href, plusCode: code } }
+        return { ok: true, status: 200, data: { lat: null, lng: null, coordKind: null, url: current.href, plusCode: code } }
       }
       break
     }
