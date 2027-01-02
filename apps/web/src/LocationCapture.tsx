@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { CheckCircle2, Crosshair, ExternalLink, Layers, LoaderCircle, LocateFixed, RotateCcw, Search, Send, Square } from 'lucide-react'
+import { CheckCircle2, Crosshair, ExternalLink, Layers, LoaderCircle, LocateFixed, MapPin, RotateCcw, Search, Send, Square } from 'lucide-react'
 import {
   LocationError,
   capturePreciseLocation,
   distanceMeters,
   formatAccuracy,
   preciseLocationHelp,
+  reverseGeocodeLive,
+  type LivePlaceLabel,
   type LocationFix,
   type LocationProgress,
 } from './lib/precise-location'
@@ -15,7 +17,8 @@ import {
 const STREET_TILES = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
 const SATELLITE_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
 const SAT_ROADS_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}'
-const SAT_LABELS_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'
+// Crisp @2x OpenStreetMap street, close, school, and neighbourhood labels right on top of Satellite imagery!
+const OSM_LABELS_TILES = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png'
 
 type Preview = { valid: boolean; reason?: string; organization_name?: string; expires_at?: string }
 type Phase = 'loading' | 'invalid' | 'ready' | 'capturing' | 'review' | 'sending' | 'sent'
@@ -53,9 +56,12 @@ export function LocationCapturePage() {
   const [progress, setProgress] = useState<LocationProgress | null>(null)
   const [fix, setFix] = useState<LocationFix | null>(null)
   const [target, setTarget] = useState<{ lat: number; lng: number; aimed: boolean; fromMapsLink?: boolean } | null>(null)
+  const [livePlace, setLivePlace] = useState<LivePlaceLabel | null>(null)
+  const [lookingUpPlace, setLookingUpPlace] = useState(false)
   const [satellite, setSatellite] = useState(true)
   const [pasteInput, setPasteInput] = useState('')
   const [resolvingLink, setResolvingLink] = useState(false)
+  const [refineActive, setRefineActive] = useState(false)
   const [error, setError] = useState('')
   const [hint, setHint] = useState('')
 
@@ -69,8 +75,34 @@ export function LocationCapturePage() {
   const programmaticMoveRef = useRef(false)
   const baseOriginRef = useRef<{ lat: number; lng: number } | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const bgWatchRef = useRef<number | null>(null)
+  const geoTimerRef = useRef<number | null>(null)
+  const geoAbortRef = useRef<AbortController | null>(null)
 
   const mapReady = phase !== 'loading' && phase !== 'invalid'
+
+  const stopBgWatch = () => {
+    if (bgWatchRef.current !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(bgWatchRef.current)
+      bgWatchRef.current = null
+    }
+    setRefineActive(false)
+  }
+
+  const schedulePlaceLookup = (lat: number, lng: number, immediate = false) => {
+    if (geoTimerRef.current !== null) window.clearTimeout(geoTimerRef.current)
+    geoAbortRef.current?.abort()
+    setLookingUpPlace(true)
+    geoTimerRef.current = window.setTimeout(async () => {
+      const ctrl = new AbortController()
+      geoAbortRef.current = ctrl
+      const res = await reverseGeocodeLive(lat, lng, ctrl.signal)
+      if (!ctrl.signal.aborted) {
+        setLivePlace(res)
+        setLookingUpPlace(false)
+      }
+    }, immediate ? 20 : 420)
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -90,7 +122,13 @@ export function LocationCapturePage() {
         if (!cancelled) { setPreview({ valid: false }); setPhase('invalid') }
       }
     })()
-    return () => { cancelled = true; abortRef.current?.abort() }
+    return () => {
+      cancelled = true
+      abortRef.current?.abort()
+      stopBgWatch()
+      geoAbortRef.current?.abort()
+      if (geoTimerRef.current !== null) window.clearTimeout(geoTimerRef.current)
+    }
   }, [token])
 
   const mountTiles = (map: L.Map, isSat: boolean) => {
@@ -98,9 +136,9 @@ export function LocationCapturePage() {
     if (roadsRef.current) { roadsRef.current.remove(); roadsRef.current = null }
     if (labelsRef.current) { labelsRef.current.remove(); labelsRef.current = null }
     if (isSat) {
-      tileRef.current = L.tileLayer(SATELLITE_TILES, { attribution: '&copy; Esri World Imagery', maxNativeZoom: 18, maxZoom: 20 }).addTo(map)
-      roadsRef.current = L.tileLayer(SAT_ROADS_TILES, { maxNativeZoom: 18, maxZoom: 20, opacity: 0.82, pane: 'satLabelsPane' }).addTo(map)
-      labelsRef.current = L.tileLayer(SAT_LABELS_TILES, { maxNativeZoom: 18, maxZoom: 20, opacity: 0.94, pane: 'satLabelsPane' }).addTo(map)
+      tileRef.current = L.tileLayer(SATELLITE_TILES, { attribution: '&copy; Esri &middot; &copy; OSM', maxNativeZoom: 18, maxZoom: 20 }).addTo(map)
+      roadsRef.current = L.tileLayer(SAT_ROADS_TILES, { maxNativeZoom: 18, maxZoom: 20, opacity: 0.55, pane: 'satLabelsPane' }).addTo(map)
+      labelsRef.current = L.tileLayer(OSM_LABELS_TILES, { subdomains: 'abcd', maxNativeZoom: 19, maxZoom: 20, opacity: 0.98, pane: 'satLabelsPane' }).addTo(map)
     } else {
       tileRef.current = L.tileLayer(STREET_TILES, { attribution: '&copy; OpenStreetMap', maxNativeZoom: 19, maxZoom: 20 }).addTo(map)
     }
@@ -119,20 +157,26 @@ export function LocationCapturePage() {
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => map.invalidateSize()) : null
     ro?.observe(el)
 
-    // Uber / Bolt center-crosshair tracking: as user pans/zooms the map, update target to the exact center.
+    // Uber / Bolt center-crosshair tracking + live street name lookup while moving!
     map.on('moveend', () => {
+      const c = map.getCenter()
       if (programmaticMoveRef.current) {
         programmaticMoveRef.current = false
+        schedulePlaceLookup(c.lat, c.lng, true)
         return
       }
-      const c = map.getCenter()
       const base = baseOriginRef.current
       const movedEnough = !base || distanceMeters(base.lat, base.lng, c.lat, c.lng) >= 4
-      setTarget(prev => prev ? { ...prev, lat: c.lat, lng: c.lng, aimed: prev.aimed || movedEnough } : null)
+      if (movedEnough) stopBgWatch() // User took manual control of the crosshair — don't override their hand aim!
+      setTarget(prev => prev
+        ? { ...prev, lat: c.lat, lng: c.lng, aimed: prev.aimed || movedEnough }
+        : { lat: c.lat, lng: c.lng, aimed: true })
+      schedulePlaceLookup(c.lat, c.lng, false)
     })
 
     return () => {
       ro?.disconnect()
+      stopBgWatch()
       map.remove()
       mapRef.current = null
       tileRef.current = null
@@ -147,6 +191,42 @@ export function LocationCapturePage() {
   useEffect(() => {
     if (mapRef.current) mountTiles(mapRef.current, satellite)
   }, [satellite])
+
+  // Continuous outdoor auto-tightening: if initial fix was wide (> 20 m) and user hasn't manually aimed,
+  // keep listening to hardware GPS so stepping outside / turning on Wi-Fi tightens ±500 m -> ±8 m live!
+  useEffect(() => {
+    if (phase !== 'review' || !fix || fix.accuracy <= 15 || target?.aimed || target?.fromMapsLink || !navigator.geolocation) {
+      stopBgWatch()
+      return
+    }
+    setRefineActive(true)
+    let bestSoFar = fix.accuracy
+    const id = navigator.geolocation.watchPosition(
+      pos => {
+        const acc = Math.round(pos.coords.accuracy || 9999)
+        if (acc < bestSoFar - 3) {
+          bestSoFar = acc
+          const lat = pos.coords.latitude
+          const lng = pos.coords.longitude
+          baseOriginRef.current = { lat, lng }
+          setFix(prev => prev ? { ...prev, lat, lng, accuracy: acc, samples: prev.samples + 1, coarseOnly: acc >= 150 } : null)
+          setTarget({ lat, lng, aimed: false })
+          drawLive(lat, lng, acc, false)
+          moveMapTo(lat, lng, acc <= 80 ? 19 : 17)
+          if (acc < 100) {
+            setSatellite(true)
+            setHint(acc <= 20 ? '' : 'GPS tightened as signal improved! Slide the map slightly if you want to fine-tune.')
+          }
+          if (acc <= 12) stopBgWatch()
+        }
+      },
+      () => { /* keep quiet during passive refinement */ },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 60000 },
+    )
+    bgWatchRef.current = id
+    return () => stopBgWatch()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, Boolean(target?.aimed), Boolean(target?.fromMapsLink)])
 
   const moveMapTo = (lat: number, lng: number, zoom: number) => {
     const map = mapRef.current
@@ -190,19 +270,21 @@ export function LocationCapturePage() {
   }
 
   const start = async () => {
+    stopBgWatch()
     setError(''); setHint(''); setFix(null); setTarget(null); setProgress(null)
     setPhase('capturing')
     const ctrl = new AbortController()
     abortRef.current = ctrl
     try {
       const result = await capturePreciseLocation({
-        minMs: 6000,
-        maxMs: 22000,
+        minMs: 5000,
+        maxMs: 20000,
         targetAccuracy: 10,
         signal: ctrl.signal,
         onProgress: p => {
           setProgress(p)
           drawLive(p.lat, p.lng, p.accuracy)
+          schedulePlaceLookup(p.lat, p.lng, false)
           if (p.coarseOnly && p.elapsedMs >= 4000) setHint(preciseLocationHelp())
         },
       })
@@ -211,9 +293,9 @@ export function LocationCapturePage() {
       setTarget({ lat: result.lat, lng: result.lng, aimed: false })
       drawLive(result.lat, result.lng, result.accuracy, false)
       moveMapTo(result.lat, result.lng, result.accuracy <= 100 ? 19 : 17)
+      schedulePlaceLookup(result.lat, result.lng, true)
 
       if (result.accuracy >= 100 || result.coarseOnly) {
-        // Switch to Street automatically when ±500 m happens so the user immediately sees their actual road!
         setSatellite(false)
         setHint(preciseLocationHelp())
       } else if (result.accuracy > 25) {
@@ -225,7 +307,7 @@ export function LocationCapturePage() {
       if (err instanceof LocationError && err.code === 'denied') {
         setError('Location is blocked for this browser. Tap the lock icon next to the address bar → Permissions → Location → Allow (and turn ON Precise location), then tap Start again.')
       } else if (err instanceof LocationError && err.code === 'unavailable') {
-        setError('Your phone returned no location. Turn on Location (and Google Location Accuracy on Android), or paste a Google Maps Share link below.')
+        setError('Your phone returned no location. Turn on Location + Wi-Fi, step near your doorway/outside, or paste a Google Maps Share link below.')
       } else {
         setError(err instanceof Error ? err.message : 'Could not read your location.')
       }
@@ -238,6 +320,7 @@ export function LocationCapturePage() {
   const resolvePasted = async (override?: string) => {
     const q = (override ?? pasteInput).trim()
     if (q.length < 4) return
+    stopBgWatch()
     setError(''); setHint('')
     const inline = parseInlineCoords(q)
     if (inline) {
@@ -289,6 +372,7 @@ export function LocationCapturePage() {
 
   const send = async () => {
     if (!target || !fix || isCoarseUnconfirmed) return
+    stopBgWatch()
     setPhase('sending'); setError('')
     try {
       const effectiveAcc = target.fromMapsLink ? 5 : target.aimed ? Math.min(fix.accuracy, 15) : fix.accuracy
@@ -315,6 +399,7 @@ export function LocationCapturePage() {
   const live = progress
   const quality = target?.fromMapsLink ? 5 : fix ? fix.accuracy : live?.accuracy ?? Infinity
   const tone = quality <= 20 ? 'ok' : quality < 100 ? 'warn' : 'bad'
+  const showCrosshair = phase === 'review' || Boolean(target)
 
   return (
     <div className="cap-page">
@@ -332,7 +417,7 @@ export function LocationCapturePage() {
         </div>
         {mapReady && (
           <button type="button" className="wk-btn wk-ghost wk-small" onClick={() => setSatellite(s => !s)}>
-            <Layers size={14} /> {satellite ? 'Street roads' : 'Satellite'}
+            <Layers size={14} /> {satellite ? 'Street map' : 'Satellite'}
           </button>
         )}
       </header>
@@ -347,18 +432,27 @@ export function LocationCapturePage() {
             <div className="cap-done">
               <CheckCircle2 size={32} />
               <b>Exact location sent to your computer</b>
-              <p>Check your laptop — the updated pin and street are now on the map. Click <b>Save site &amp; activate geofence</b> there.</p>
+              <p>Check your laptop — the updated pin and street name are now on the map. Click <b>Save site &amp; activate geofence</b> there.</p>
               <button type="button" className="wk-btn wk-ghost" onClick={() => void start()}><RotateCcw size={15} /> Capture again</button>
             </div>
           ) : (
             <p className="cap-note">
-              <Crosshair size={15} /> Slide &amp; zoom the map so your building sits right under the <b>center target pin</b>, or tap <b>Start GPS capture</b>.
+              <Crosshair size={15} /> Tap <b>Start GPS capture</b> (best outdoors or at your gate with Wi-Fi ON), or slide the map so your house sits under the <b>center pin</b>.
             </p>
           )}
 
           <div className="map-canvas-wrap">
+            {(livePlace || lookingUpPlace) && (
+              <div className="map-live-street" role="status" aria-live="polite">
+                {lookingUpPlace ? <LoaderCircle size={13} className="spin" /> : <MapPin size={13} />}
+                <div className="map-live-street-text">
+                  <b>{livePlace?.streetHud || 'Finding street name…'}</b>
+                  {livePlace?.nearHint && <small>{livePlace.nearHint}</small>}
+                </div>
+              </div>
+            )}
             <div ref={mapBoxRef} className="cap-map" />
-            {phase === 'review' && (
+            {showCrosshair && (
               <div className="map-crosshair" aria-hidden="true">
                 <span className="map-crosshair-pin" />
                 <span className="map-crosshair-dot" />
@@ -366,15 +460,23 @@ export function LocationCapturePage() {
             )}
           </div>
 
-          {(phase === 'capturing' || phase === 'review' || phase === 'sending') && (
+          {(phase === 'capturing' || phase === 'review' || phase === 'sending' || target) && (
             <div className={`cap-meter cap-${tone}`} role="status" aria-live="polite">
               <div>
-                <span>{target?.fromMapsLink ? 'Source' : target?.aimed ? 'Aimed pin' : 'GPS accuracy'}</span>
-                <b>{target?.fromMapsLink ? 'Google Maps (~1 m)' : target?.aimed && quality >= 100 ? 'Hand-aimed' : Number.isFinite(quality) ? formatAccuracy(quality) : 'Waiting…'}</b>
+                <span>{target?.fromMapsLink ? 'Source' : target?.aimed ? 'Aimed pin' : refineActive ? 'GPS (live)' : 'GPS accuracy'}</span>
+                <b>
+                  {target?.fromMapsLink
+                    ? 'Google Maps (~1 m)'
+                    : target?.aimed && quality >= 100
+                      ? 'Hand-aimed'
+                      : Number.isFinite(quality)
+                        ? formatAccuracy(quality)
+                        : 'Pin aimed'}
+                </b>
               </div>
               <div>
                 <span>Readings</span>
-                <b>{fix?.samples ?? live?.samples ?? 0}</b>
+                <b>{fix?.samples ?? live?.samples ?? (target ? 1 : 0)}</b>
               </div>
               <div>
                 <span>Coordinates</span>
@@ -385,21 +487,19 @@ export function LocationCapturePage() {
 
           {isCoarseUnconfirmed && (
             <p className="cap-alert cap-bad" role="alert">
-              <b>Blocked ±{fix?.accuracy} m estimate (too far from your road):</b> this browser only received Approximate location. Either turn ON <b>Precise location</b> in your browser’s address-bar lock icon and tap <b>Retry GPS</b>, <b>slide the map</b> so your house sits under the center pin, or <b>paste your Google Maps Share link</b> below.
+              <b>±{fix?.accuracy} m is only an indoor cell-tower estimate:</b> step outside to your gate/road with <b>Wi-Fi turned ON</b> — this page is <b>still listening live</b> and will jump onto your road automatically! Or slide the map to place the center pin on your house.
             </p>
           )}
 
           {!isCoarseUnconfirmed && hint && <p className="cap-alert cap-warn">{hint}</p>}
           {error && <p className="cap-alert cap-bad" role="alert">{error}</p>}
 
-          {phase === 'review' && target && (
+          {target && phase !== 'sent' && (
             <div className="cap-review-bar">
               <span>
-                {target.fromMapsLink
-                  ? 'Pinned from Google Maps. Slide the map if you want to fine-tune the center pin.'
-                  : target.aimed
-                    ? 'Center pin aimed by you — ready to send.'
-                    : 'Move the map with 1–2 fingers to place the center pin right on your house in front of the road.'}
+                {livePlace?.cleanAddress
+                  ? <><b>{livePlace.cleanAddress}</b>{livePlace.nearHint ? ` (${livePlace.nearHint})` : ''}</>
+                  : 'Slide the map with 1–2 fingers to place the center pin right on your house.'}
               </span>
               <a
                 className="wk-btn wk-ghost wk-small"
@@ -414,10 +514,27 @@ export function LocationCapturePage() {
           )}
 
           <div className="cap-actions">
-            {phase === 'ready' && (
+            {phase === 'ready' && !target && (
               <button type="button" className="wk-btn cap-primary" onClick={() => void start()}>
                 <LocateFixed size={17} /> Start GPS capture
               </button>
+            )}
+            {phase === 'ready' && target && (
+              <>
+                <button
+                  type="button"
+                  className="wk-btn cap-primary"
+                  onClick={() => {
+                    setFix({ lat: target.lat, lng: target.lng, accuracy: 10, samples: 1, goodSamples: 1, elapsedMs: 0, coarseOnly: false })
+                    setPhase('review')
+                  }}
+                >
+                  <CheckCircle2 size={16} /> Use this aimed spot
+                </button>
+                <button type="button" className="wk-btn wk-ghost" onClick={() => void start()}>
+                  <LocateFixed size={16} /> Use GPS
+                </button>
+              </>
             )}
             {phase === 'capturing' && (
               <button type="button" className="wk-btn wk-ghost cap-primary" onClick={() => abortRef.current?.abort()}>
@@ -454,7 +571,7 @@ export function LocationCapturePage() {
                   }
                 }}
                 onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void resolvePasted() } }}
-                placeholder="Or paste Google Maps Share link (maps.app.goo.gl/…)"
+                placeholder="Or in Google Maps: tap blue dot → Share → Copy → Paste here"
                 aria-label="Paste Google Maps Share link"
               />
               <button type="button" className="wk-btn wk-ghost wk-small" disabled={resolvingLink || !pasteInput.trim()} onClick={() => void resolvePasted()}>

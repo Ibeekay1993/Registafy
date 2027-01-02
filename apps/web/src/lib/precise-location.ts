@@ -197,10 +197,86 @@ export function formatAccuracy(m: number): string {
 export function preciseLocationHelp(): string {
   const p = platformHint()
   if (p === 'android') {
-    return 'Why ±500 m? Android is giving this browser "Approximate location" instead of real GPS. Fix in 2 taps: tap the lock/settings icon in your browser address bar → Permissions → Location → switch ON "Precise location" (or Android Settings → Apps → Edge/Chrome → Permissions → Location → Use precise location), then tap Retry GPS.'
+    return 'Why ±500 m? Either Wi-Fi is off indoors or Precise Location is off. Fix: turn ON Wi-Fi (helps phone location even without connecting), step outside or near your gate for 10s, and check the browser lock icon → Permissions → Location → Precise location ON.'
   }
   if (p === 'ios') {
-    return 'Why ±500 m? Your iPhone is sharing "Approximate" location with this browser. Open iPhone Settings → Privacy & Security → Location Services → Safari Websites (or Chrome/Edge) → turn ON "Precise Location", then tap Retry GPS.'
+    return 'Why ±500 m? Either Wi-Fi is off indoors or Precise Location is off. Turn ON Wi-Fi, step near your doorway/outside for 10s, and check iPhone Settings → Privacy & Security → Location Services → Safari/Chrome → Precise Location ON.'
   }
   return 'This computer has no GPS chip, so it can only estimate from your internet provider or Wi-Fi (hundreds of metres off). Use "Capture with phone" instead.'
+}
+
+export type LivePlaceLabel = {
+  cleanAddress: string // clean street/area for saving into the Site address field (no random shops/mosques)
+  streetHud: string    // primary street/neighbourhood text shown live while dragging
+  nearHint?: string    // optional nearby landmark hint so users recognize Nigerian junctions/schools while dragging
+}
+
+export async function reverseGeocodeLive(lat: number, lng: number, signal?: AbortSignal): Promise<LivePlaceLabel | null> {
+  // 1. Fast Photon reverse lookup (~150 ms, rich OSM street + LGA + landmark data in Nigeria)
+  try {
+    const res = await fetch(`https://photon.komoot.io/reverse?lon=${lng.toFixed(6)}&lat=${lat.toFixed(6)}&lang=en`, { signal })
+    if (res.ok) {
+      const data = await res.json() as {
+        features?: Array<{
+          geometry?: { coordinates?: [number, number] }
+          properties?: {
+            name?: string
+            street?: string
+            district?: string
+            locality?: string
+            city?: string
+            county?: string
+            state?: string
+            osm_key?: string
+          }
+        }>
+      }
+      const f = data.features?.[0]
+      if (f?.properties) {
+        const p = f.properties
+        const area = p.district || p.locality || p.county || p.city || ''
+        const state = p.state || ''
+        const streetPart = p.street || ''
+        const clean = [streetPart, area, state].filter(Boolean).join(', ').slice(0, 180)
+        const hud = [streetPart || area, streetPart && area ? area : state].filter(Boolean).join(', ')
+        let nearHint: string | undefined
+        if (p.name && p.name !== streetPart && p.name !== area) {
+          const coords = f.geometry?.coordinates
+          const dist = coords ? distanceMeters(lat, lng, coords[1], coords[0]) : 0
+          if (dist <= 120) nearHint = `near ${p.name}`
+        }
+        if (hud || clean) {
+          return {
+            cleanAddress: clean || hud,
+            streetHud: hud || clean,
+            nearHint,
+          }
+        }
+      }
+    }
+  } catch (err) {
+    if (signal?.aborted) return null
+    void err
+  }
+
+  // 2. Nominatim fallback
+  try {
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&lat=${lat.toFixed(6)}&lon=${lng.toFixed(6)}`,
+      { headers: { 'Accept-Language': 'en' }, signal },
+    )
+    if (!res.ok) return null
+    const data = await res.json() as { name?: string; display_name?: string; address?: Record<string, string> }
+    const a = data.address || {}
+    const road = a.road || a.pedestrian || a.residential || ''
+    const sub = a.neighbourhood || a.suburb || a.quarter || a.village || ''
+    const city = a.city || a.town || a.county || a.state_district || ''
+    const state = a.state || ''
+    const clean = [road, sub || city, state].filter(Boolean).join(', ') || (data.display_name || '').split(',').slice(0, 3).join(',').trim()
+    const hud = [road || sub || city, road ? (sub || city) : state].filter(Boolean).join(', ') || clean
+    const nearHint = data.name && data.name !== road && data.name !== sub ? `near ${data.name}` : undefined
+    return clean ? { cleanAddress: clean.slice(0, 180), streetHud: hud.slice(0, 120), nearHint } : null
+  } catch {
+    return null
+  }
 }

@@ -2,13 +2,15 @@
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { renderSVG } from 'uqr'
-import { CheckCircle2, Copy, Crosshair, ExternalLink, Layers, LoaderCircle, LocateFixed, Search, Smartphone, Square, X } from 'lucide-react'
+import { CheckCircle2, Copy, Crosshair, ExternalLink, Layers, LoaderCircle, LocateFixed, MapPin, Search, Smartphone, Square, X } from 'lucide-react'
 import {
   LocationError,
   capturePreciseLocation,
   formatAccuracy,
   isLikelyDesktop,
   preciseLocationHelp,
+  reverseGeocodeLive,
+  type LivePlaceLabel,
 } from '../lib/precise-location'
 
 type GeoResult = {
@@ -24,7 +26,7 @@ const VIEW_LNG = 3.95
 const STREET_TILES = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
 const SATELLITE_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
 const SAT_ROADS_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}'
-const SAT_LABELS_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'
+const OSM_LABELS_TILES = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png'
 
 // Open Location Code (Google Plus Code) pure decoder — Apache 2.0 algorithm, $0/month, ~1 m accuracy.
 const OLC_ALPHABET = '23456789CFGHJMPQRVWX'
@@ -93,18 +95,6 @@ function decodePlusCode(rawCode: string, refLat: number, refLng: number): { lat:
   return { lat: outLat, lng: outLng }
 }
 
-// Keep residential address clean — skip random nearby mosque/shop/POI names.
-function shortAddress(data: { display_name?: string; address?: Record<string, string> }): string {
-  const a = data.address || {}
-  const area = [a.road || a.pedestrian, a.neighbourhood || a.suburb || a.quarter || a.residential]
-    .filter(Boolean)
-    .join(', ')
-  const city = a.city || a.town || a.village || a.county || a.state_district || ''
-  const state = a.state || ''
-  const compact = [area, city, state].filter(Boolean).join(', ')
-  return (compact || data.display_name || '').slice(0, 180)
-}
-
 function timezoneToCountry(tz?: string): string {
   if (!tz) return ''
   const map: Record<string, string> = {
@@ -163,7 +153,26 @@ export function SiteMapPicker({
   const [locating, setLocating] = useState(false)
   const [satellite, setSatellite] = useState(true)
   const [aimMode, setAimMode] = useState(false)
+  const [livePlace, setLivePlace] = useState<LivePlaceLabel | null>(null)
+  const [lookingUpPlace, setLookingUpPlace] = useState(false)
   const [results, setResults] = useState<GeoResult[]>([])
+  const hudTimerRef = useRef<number | null>(null)
+  const hudAbortRef = useRef<AbortController | null>(null)
+
+  const scheduleHudLookup = (lat: number, lng: number, immediate = false) => {
+    if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current)
+    hudAbortRef.current?.abort()
+    setLookingUpPlace(true)
+    hudTimerRef.current = window.setTimeout(async () => {
+      const ctrl = new AbortController()
+      hudAbortRef.current = ctrl
+      const info = await reverseGeocodeLive(lat, lng, ctrl.signal)
+      if (!ctrl.signal.aborted) {
+        setLivePlace(info)
+        setLookingUpPlace(false)
+      }
+    }, immediate ? 20 : 420)
+  }
   const [searchError, setSearchError] = useState('')
   const [pinSource, setPinSource] = useState<{ tone: 'ok' | 'warn'; label: string } | null>(null)
   const [handoff, setHandoff] = useState<HandoffSession | null>(null)
@@ -220,20 +229,17 @@ export function SiteMapPicker({
 
   const reverseGeocode = async (lat: number, lng: number, force = false) => {
     const now = Date.now()
-    if (!force && now - lastGeoAtRef.current < 1100) return
+    if (!force && now - lastGeoAtRef.current < 900) return
     lastGeoAtRef.current = now
     setGeocoding(true)
     try {
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&addressdetails=1&lat=${lat}&lon=${lng}`,
-        { headers: { 'Accept-Language': 'en' } },
-      )
-      if (!res.ok) return
-      const data = await res.json() as { display_name?: string; address?: Record<string, string> }
-      const label = shortAddress(data)
-      onPickRef.current({ lat, lng, address: label || '' })
-    } catch {
-      // Offline / rate-limited: keep coordinates cleanly.
+      const info = await reverseGeocodeLive(lat, lng)
+      if (info) {
+        setLivePlace(info)
+        onPickRef.current({ lat, lng, address: info.cleanAddress })
+      } else {
+        onPickRef.current({ lat, lng, address: '' })
+      }
     } finally {
       setGeocoding(false)
     }
@@ -265,20 +271,21 @@ export function SiteMapPicker({
 
     if (isSat) {
       tileRef.current = L.tileLayer(SATELLITE_TILES, {
-        attribution: '&copy; Esri World Imagery',
+        attribution: '&copy; Esri &middot; &copy; OSM',
         maxNativeZoom: 18,
         maxZoom: 20,
       }).addTo(map)
       roadsLayerRef.current = L.tileLayer(SAT_ROADS_TILES, {
         maxNativeZoom: 18,
         maxZoom: 20,
-        opacity: 0.78,
+        opacity: 0.55,
         pane: 'satLabelsPane',
       }).addTo(map)
-      labelsLayerRef.current = L.tileLayer(SAT_LABELS_TILES, {
-        maxNativeZoom: 18,
+      labelsLayerRef.current = L.tileLayer(OSM_LABELS_TILES, {
+        subdomains: 'abcd',
+        maxNativeZoom: 19,
         maxZoom: 20,
-        opacity: 0.92,
+        opacity: 0.98,
         pane: 'satLabelsPane',
       }).addTo(map)
     } else {
@@ -317,9 +324,18 @@ export function SiteMapPicker({
       applyPin(e.latlng.lat, e.latlng.lng, { source: { tone: 'ok', label: 'Manual pin · drag anytime to adjust' } })
     })
 
+    map.on('moveend', () => {
+      if (map.getZoom() >= 14) {
+        const c = map.getCenter()
+        scheduleHudLookup(c.lat, c.lng, false)
+      }
+    })
+
     return () => {
       ro?.disconnect()
       stopWatch()
+      hudAbortRef.current?.abort()
+      if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current)
       map.remove()
       mapRef.current = null
       tileRef.current = null
@@ -836,6 +852,15 @@ export function SiteMapPicker({
       )}
 
       <div className="map-canvas-wrap">
+        {(livePlace || lookingUpPlace) && (
+          <div className="map-live-street" role="status" aria-live="polite">
+            {lookingUpPlace ? <LoaderCircle size={13} className="spin" /> : <MapPin size={13} />}
+            <div className="map-live-street-text">
+              <b>{livePlace?.streetHud || 'Finding street name…'}</b>
+              {livePlace?.nearHint && <small>{livePlace.nearHint}</small>}
+            </div>
+          </div>
+        )}
         <div ref={containerRef} className="map-canvas" />
         {aimMode && (
           <div className="map-crosshair" aria-hidden="true">

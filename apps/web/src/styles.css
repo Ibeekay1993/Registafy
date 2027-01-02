@@ -1501,10 +1501,45 @@ button, input, select { font-family: inherit; }
 }
 .cap-paste-row input:focus { border-color: var(--brand); }
 
-/* Uber / Bolt style fixed center crosshair overlay */
+/* Uber / Bolt style fixed center crosshair & live street HUD overlay */
 .map-canvas-wrap {
   position: relative;
   width: 100%;
+}
+.map-live-street {
+  position: absolute;
+  top: 10px;
+  left: 52px;
+  right: 10px;
+  z-index: 510;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(380px, calc(100% - 62px));
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.16);
+  color: #2563eb;
+}
+.map-live-street svg { flex-shrink: 0; }
+.map-live-street-text { display: grid; gap: 1px; min-width: 0; }
+.map-live-street-text b {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.map-live-street-text small {
+  font-size: 11px;
+  color: #475569;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .map-crosshair {
   position: absolute;
