@@ -22,33 +22,24 @@ export type LocationSource =
   | 'manual_pin'
 
 export const LOCATION_SOURCE_LABEL: Record<LocationSource, string> = {
-  device_gps: 'Device GPS reading',
-  phone_handoff: 'Phone GPS handoff',
-  google_maps_pin: 'Google Maps place pin',
-  google_maps_query: 'Google Maps coordinate',
-  google_maps_viewport: 'Google Maps camera view (@lat,lng)',
-  plus_code: 'Plus Code grid cell',
-  geocoded_search: 'Geocoded address/place',
-  manual_pin: 'Manual map pin',
+  device_gps: 'Device GPS',
+  phone_handoff: 'Phone GPS',
+  google_maps_pin: 'Google Maps pin',
+  google_maps_query: 'Google Maps coords',
+  google_maps_viewport: 'Map camera view',
+  plus_code: 'Plus Code',
+  geocoded_search: 'Address search',
+  manual_pin: 'Manual pin',
 }
 
 export function describeLocationProvenance(source: LocationSource, accuracyM?: number | null): string {
   if ((source === 'device_gps' || source === 'phone_handoff') && typeof accuracyM === 'number' && Number.isFinite(accuracyM)) {
-    return `${LOCATION_SOURCE_LABEL[source]} (${formatAccuracy(accuracyM)} reported sensor uncertainty)`
+    return `${LOCATION_SOURCE_LABEL[source]} · ${formatAccuracy(accuracyM)}`
   }
-  if (source === 'google_maps_viewport') {
-    return 'Google Maps camera center (@lat,lng) — may differ from the building pin; confirm visually'
-  }
-  if (source === 'google_maps_pin' || source === 'google_maps_query') {
-    return `${LOCATION_SOURCE_LABEL[source]} (no GPS uncertainty value — confirm building visually)`
-  }
-  if (source === 'plus_code') {
-    return 'Plus Code cell center (~14 m × 14 m area — confirm building visually)'
-  }
-  if (source === 'geocoded_search') {
-    return 'Geocoded text match (approximate place centroid — confirm or move onto your building)'
-  }
-  return 'Manually positioned map pin (visual selection — not a GPS measurement)'
+  if (source === 'google_maps_viewport') return 'Camera center — confirm building'
+  if (source === 'plus_code') return 'Plus Code (~14 m cell)'
+  if (source === 'geocoded_search') return 'Area match — confirm building'
+  return `${LOCATION_SOURCE_LABEL[source]} · not GPS`
 }
 
 export type LocationReading = { lat: number; lng: number; accuracy: number; timestamp: number }
@@ -273,13 +264,8 @@ export function formatAccuracy(m: number): string {
 
 export function preciseLocationHelp(): string {
   const p = platformHint()
-  if (p === 'android') {
-    return 'Indoors, web browsers (especially Edge) often only receive cell-tower positioning (±500 m) rather than satellite GPS or Google’s Wi-Fi database. Do not save a ±500 m estimate — either place the pin visually on your workplace building or paste your building’s Google Maps place pin and confirm it on the map.'
-  }
-  if (p === 'ios') {
-    return 'Indoors, mobile browsers often fall back to cell-tower positioning (±500 m) when satellite view is blocked or Precise Location is off. Either place the pin visually on your workplace building or paste your building’s Google Maps place pin and confirm it on the map.'
-  }
-  return 'Laptops & desktops have no GPS hardware, so browsers only estimate from ISP or Wi-Fi data. Place or confirm your workplace pin visually on the map before saving.'
+  if (p === 'desktop') return 'No GPS on this computer. Place the pin or paste from Google Maps'
+  return 'Signal too wide indoors. Aim the center pin or paste from Google Maps'
 }
 
 export type LivePlaceLabel = {

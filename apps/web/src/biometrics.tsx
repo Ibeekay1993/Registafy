@@ -289,9 +289,7 @@ export function CameraFaceCapture({
 
         {error && <p className="wk-msg wk-msg-bad" role="alert">{error}</p>}
         <p className="wk-hint">
-          {mode === 'enroll'
-            ? 'Center your face in good light. This photo is saved securely to your profile for attendance verification.'
-            : 'Center your face clearly. Compared against your profile for review; automated matching activates once a provider is enabled.'}
+          {mode === 'enroll' ? 'Face centered, good light' : 'Face centered for review'}
         </p>
 
         <div className="bio-modal-actions">
@@ -400,7 +398,7 @@ export function BiometricsPanel({
       </div>
 
       <p className="wk-hint">
-        Link this device’s fingerprint, Face ID, or Windows Hello for verified check-ins. Biometric data never leaves your device.
+        On-device passkey only — biometrics never leave your phone
       </p>
 
       {loading ? (
@@ -409,7 +407,7 @@ export function BiometricsPanel({
         <>
           {supported === false && (
             <p className="wk-msg wk-msg-warn">
-              This browser does not expose a built-in fingerprint or Face ID sensor. Use Chrome, Safari, or Edge on a supported device.
+              No passkey sensor in this browser
             </p>
           )}
 
@@ -562,8 +560,8 @@ export function FaceProfileCard({ token, organizationId, onUpdated }: { token: s
           <div style={{ display: 'grid', gap: 8, flex: 1, minWidth: 0 }}>
             <p className="wk-hint" style={{ margin: 0 }}>
               {profile?.enrolled
-                ? `Saved on ${new Date(profile.updated_at || '').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}. Used for visual verification by your organisation (automated AI face matching requires enabling an external provider).`
-                : 'Add a clear front-facing photo so your organisation can verify your identity during check-ins.'}
+                ? `Added ${new Date(profile.updated_at || '').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })} · visual review only`
+                : 'Add a clear front-facing photo'}
             </p>
             <label className="bio-consent">
               <input
@@ -572,7 +570,7 @@ export function FaceProfileCard({ token, organizationId, onUpdated }: { token: s
                 disabled={busy}
                 onChange={e => setConsent(e.target.checked)}
               />
-              <span>I consent to Registafy storing my reference photo with my employer for attendance verification (you can remove it anytime).</span>
+              <span>Allow employer to store this photo for attendance checks</span>
             </label>
             <div className="wk-btn-row">
               <button

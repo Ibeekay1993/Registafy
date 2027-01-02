@@ -1183,11 +1183,11 @@ button, input, select { font-family: inherit; }
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 8px 12px;
   border-radius: 10px;
-  border: 1px solid rgba(37, 99, 235, 0.24);
-  background: var(--brand-soft);
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
 }
 .indoor-desk-copy { display: grid; gap: 2px; min-width: 0; flex: 1 1 240px; }
 .indoor-desk-copy b { font-size: 13px; font-weight: 600; color: var(--ink); }

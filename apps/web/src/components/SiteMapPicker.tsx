@@ -236,7 +236,7 @@ export function SiteMapPicker({
         applyPin(pos.lat, pos.lng, {
           source: 'manual_pin',
           accuracyM: null,
-          banner: { tone: 'ok', label: 'Pin moved manually (visual selection — not a GPS reading).' },
+          banner: { tone: 'ok', label: 'Manual pin · confirm building' },
         })
       })
       markerRef.current = pin
@@ -381,7 +381,7 @@ export function SiteMapPicker({
       applyPin(e.latlng.lat, e.latlng.lng, {
         source: 'manual_pin',
         accuracyM: null,
-        banner: { tone: 'ok', label: 'Manual pin placed (visual selection — confirm on your building before saving).' },
+        banner: { tone: 'ok', label: 'Manual pin · confirm building' },
       })
     })
 
@@ -558,13 +558,13 @@ export function SiteMapPicker({
       if (!navigator.clipboard?.readText) throw new Error('manual')
       const clip = (await navigator.clipboard.readText()).trim()
       if (!clip) {
-        setSearchError('Your clipboard is empty. Copy your building’s coordinates or Share link in Google Maps first, then click Paste location.')
+        setSearchError('Clipboard empty. Copy coordinates or a link first')
         return
       }
       setQuery(clip)
       await searchAddress(clip)
     } catch {
-      setSearchError('Click inside the search box below and press Ctrl+V (or long-press → Paste) to paste what you copied from Google Maps.')
+      setSearchError('Paste into the box below (Ctrl+V or long-press)')
     }
   }
 
@@ -581,8 +581,8 @@ export function SiteMapPicker({
         source: parsed.source,
         accuracyM: null,
         banner: parsed.source === 'google_maps_viewport'
-          ? { tone: 'warn', label: 'Google Maps camera center (@lat,lng) — may differ from your building pin. Confirm or move the pin onto your building.' }
-          : { tone: 'ok', label: `${LOCATION_SOURCE_LABEL[parsed.source]} applied (no GPS measurement — verify building position on the map).` },
+          ? { tone: 'warn', label: 'Camera center (@lat,lng) · confirm building' }
+          : { tone: 'ok', label: `${LOCATION_SOURCE_LABEL[parsed.source]} · confirm building` },
         zoom: 19,
       })
       return
@@ -593,7 +593,7 @@ export function SiteMapPicker({
     if (mapsUrl) {
       stopWatch()
       setSearching(true)
-      setPinSource({ tone: 'ok', label: 'Resolving Google Maps link…' })
+      setPinSource({ tone: 'ok', label: 'Resolving link…' })
       try {
         const resolved = await resolveShortMapsLink(mapsUrl)
         if (resolved && resolved.lat !== null && resolved.lng !== null && isValidCoordinatePair(resolved.lat, resolved.lng)) {
@@ -603,8 +603,8 @@ export function SiteMapPicker({
             source: src,
             accuracyM: null,
             banner: src === 'google_maps_viewport'
-              ? { tone: 'warn', label: 'Resolved to a Google Maps camera view (@lat,lng) — confirm the pin sits on your actual building before saving.' }
-              : { tone: 'ok', label: `${LOCATION_SOURCE_LABEL[src]} resolved — verify building position on the map before saving.` },
+              ? { tone: 'warn', label: 'Camera center (@lat,lng) · confirm building' }
+              : { tone: 'ok', label: `${LOCATION_SOURCE_LABEL[src]} · confirm building` },
             zoom: 19,
           })
           return
@@ -615,17 +615,17 @@ export function SiteMapPicker({
             applyPin(decoded.lat, decoded.lng, {
               source: 'plus_code',
               accuracyM: null,
-              banner: { tone: 'ok', label: `Full Plus Code (${resolved.plusCode}) cell center — verify building position before saving.` },
+              banner: { tone: 'ok', label: `Plus Code ${resolved.plusCode} · confirm building` },
               zoom: 19,
             })
             return
           }
         }
         setPinSource(null)
-        setSearchError('Could not extract a verified pin from that link. Copy the decimal coordinates (lat, lng) directly from Google Maps.')
+        setSearchError('No pin in that link. Copy lat, lng from Google Maps')
       } catch (err) {
         setPinSource(null)
-        setSearchError(err instanceof Error ? err.message : 'Could not open that Google Maps link.')
+        setSearchError(err instanceof Error ? err.message : 'Could not open Google Maps link')
       } finally {
         setSearching(false)
       }
@@ -643,7 +643,7 @@ export function SiteMapPicker({
           applyPin(decoded.lat, decoded.lng, {
             source: 'plus_code',
             accuracyM: null,
-            banner: { tone: 'ok', label: `Full Plus Code ${plusMatch[0].toUpperCase()} cell center (~14 m × 14 m) — confirm building position.` },
+            banner: { tone: 'ok', label: `Plus Code ${plusMatch[0].toUpperCase()} · confirm building` },
             zoom: 19,
           })
           return
@@ -652,7 +652,7 @@ export function SiteMapPicker({
         const locality = q.replace(PLUS_CODE_RE, '').replace(/^[\s,]+|[\s,]+$/g, '').replace(/\bnear\b/i, '').trim()
         if (locality.length < 3) {
           setPinSource(null)
-          setSearchError('Short Plus Codes require a city/locality name (e.g. XXXX+XXX, City) so you can select the exact reference area.')
+          setSearchError('Add a city after short Plus Codes (e.g. XXXX+XXX, Ibadan)')
           return
         }
         setSearching(true)
@@ -660,15 +660,14 @@ export function SiteMapPicker({
           const hits = await geocodeText(locality)
           if (hits.length === 0) {
             setPinSource(null)
-            setSearchError(`Could not find "${locality}" to anchor short Plus Code ${plusMatch[0].toUpperCase()}. Paste decimal lat, lng coordinates instead.`)
+            setSearchError(`Could not find "${locality}". Paste lat, lng instead`)
             return
           }
-          // Do NOT silently trust hits[0]! Ask the administrator to explicitly pick the locality anchor.
           setPendingShortPlusCode(plusMatch[0].toUpperCase())
           setResults(hits)
           setPinSource({
             tone: 'warn',
-            label: `Select the matching locality below to anchor short Plus Code ${plusMatch[0].toUpperCase()}, then verify the building on the map.`,
+            label: `Pick the area for ${plusMatch[0].toUpperCase()}`,
           })
           return
         } finally {
@@ -682,7 +681,7 @@ export function SiteMapPicker({
     try {
       const data = await geocodeText(q)
       if (data.length === 0) {
-        setSearchError('No matching street or place in OpenStreetMap. Use "1. Open Google Maps" above to copy your building’s coordinates, then click "2. Paste location".')
+        setSearchError('Not found. Use Open Google Maps → Paste')
       } else {
         setResults(data)
       }
@@ -764,8 +763,8 @@ export function SiteMapPicker({
             banner: {
               tone: mappedSrc === 'google_maps_viewport' ? 'warn' : 'ok',
               label: mappedSrc === 'phone_handoff' && accNum != null
-                ? `Received phone GPS reading (${formatAccuracy(accNum)} uncertainty, ${r.samples ?? 1} readings). Verify on your building below.`
-                : `Received from phone (${LOCATION_SOURCE_LABEL[mappedSrc]} — not a GPS reading). Verify on your building below.`,
+                ? `Phone GPS · ${formatAccuracy(accNum)}`
+                : `${LOCATION_SOURCE_LABEL[mappedSrc]} from phone`,
             },
           })
           setHandoffReceived(true)
@@ -798,7 +797,7 @@ export function SiteMapPicker({
     setLocating(true)
     setPinSource({
       tone: 'ok',
-      label: desktop ? 'Sampling browser geolocation…' : 'Sampling device GPS… hold still for a few seconds.',
+      label: 'Checking GPS…',
     })
     try {
       const fix = await capturePreciseLocation({
@@ -816,7 +815,7 @@ export function SiteMapPicker({
           }
           setPinSource({
             tone: p.accuracy <= MAX_SITE_GPS_AUTO_PIN_M ? 'ok' : 'warn',
-            label: `Sampling geolocation… ${formatAccuracy(p.accuracy)} uncertainty · ${p.samples} reading${p.samples === 1 ? '' : 's'}`,
+            label: `GPS ${formatAccuracy(p.accuracy)} · ${p.samples} samples`,
           })
         },
       })
@@ -827,23 +826,22 @@ export function SiteMapPicker({
           accuracyM: fix.accuracy,
           zoom: 19,
           banner: fix.accuracy <= 20
-            ? { tone: 'ok', label: `Device GPS reading (${formatAccuracy(fix.accuracy)} reported uncertainty across ${fix.goodSamples} readings). Confirm building visually before saving.` }
-            : { tone: 'warn', label: `Moderate device GPS uncertainty (${formatAccuracy(fix.accuracy)}). Verify the pin sits on your actual building before saving.` },
+            ? { tone: 'ok', label: `Device GPS · ${formatAccuracy(fix.accuracy)}` }
+            : { tone: 'warn', label: `Device GPS · ${formatAccuracy(fix.accuracy)} · confirm building` },
         })
         drawAccuracyHalo(fix.lat, fix.lng, fix.accuracy, true)
       } else {
-        // NEVER auto-pin a workplace site from a > 35 m reading (such as 50–80 m or 500 m).
         drawAccuracyHalo(fix.lat, fix.lng, fix.accuracy, false)
         if (desktop) {
           setPinSource({
             tone: 'warn',
-            label: `Rejected ${formatAccuracy(fix.accuracy)} browser estimate (exceeds ${MAX_SITE_GPS_AUTO_PIN_M} m site-pinning threshold; computers lack GPS hardware). No pin was set — place or paste your building pin visually.`,
+            label: `Rejected ${formatAccuracy(fix.accuracy)} estimate · use Paste or Aim`,
           })
         } else {
           setAimMode(true)
           setPinSource({
             tone: 'warn',
-            label: `Rejected ${formatAccuracy(fix.accuracy)} device reading for automatic pinning (exceeds ${MAX_SITE_GPS_AUTO_PIN_M} m threshold). Slide the map under the center crosshair to place a manual pin on your building, or paste a Google Maps place pin.`,
+            label: `Rejected ${formatAccuracy(fix.accuracy)} · aim pin or paste link`,
           })
         }
       }
@@ -852,12 +850,10 @@ export function SiteMapPicker({
         setPinSource(null)
       } else if (err instanceof LocationError && err.code === 'denied') {
         setPinSource(null)
-        setSearchError('Location permission is blocked for this site. Enable Location in your browser address bar, or place your building pin visually.')
+        setSearchError('Location blocked. Allow in browser settings')
       } else {
         setPinSource(null)
-        setSearchError(desktop
-          ? 'This computer could not provide a GPS fix. Place your building pin on the map or paste coordinates from Google Maps.'
-          : 'Your device returned no GPS fix. Place your building pin visually or paste coordinates from Google Maps.')
+        setSearchError('No GPS fix. Aim pin or paste from Google Maps')
       }
     } finally {
       gpsAbortRef.current = null
@@ -872,21 +868,63 @@ export function SiteMapPicker({
   return (
     <div className="map-picker">
       <div className="indoor-desk-bar">
-        <div className="indoor-desk-copy">
-          <b>Find your building on Google Maps Satellite (then verify on the map below):</b>
-          <small>
-            {desktop
-              ? '1) Open Google Maps → right-click your exact workplace building → click the top decimal coordinates to copy. 2) Click Paste location.'
-              : '1) Open Google Maps → long-press your exact workplace building → Share → Copy. 2) Tap Paste location.'}
-          </small>
-        </div>
-        <div className="wk-btn-row">
+        <div className="wk-btn-row" style={{ flexWrap: 'wrap' }}>
           <a className="wk-btn wk-small" style={{ textDecoration: 'none' }} href={openGoogleMapsUrl} target="_blank" rel="noreferrer">
-            1. Open Google Maps <ExternalLink size={13} />
+            Google Maps <ExternalLink size={13} />
           </a>
           <button type="button" className="wk-btn wk-ghost wk-small" onClick={() => void pasteFromClipboard()}>
-            <ClipboardPaste size={14} /> 2. Paste location
+            <ClipboardPaste size={14} /> Paste pin
           </button>
+          {desktop && token && organizationId && (
+            <button type="button" className="wk-btn wk-ghost wk-small" disabled={handoffState === 'creating'} onClick={() => void startPhoneCapture()}>
+              {handoffState === 'creating' ? <LoaderCircle size={14} className="spin" /> : <Smartphone size={14} />} Phone QR
+            </button>
+          )}
+          {locating ? (
+            <button type="button" className="wk-btn wk-ghost wk-small" onClick={stopWatch}>
+              <Square size={12} /> Stop
+            </button>
+          ) : (
+            <button type="button" className="wk-btn wk-ghost wk-small" onClick={() => void useDeviceGps()}>
+              <LocateFixed size={14} /> GPS
+            </button>
+          )}
+        </div>
+        <div className="wk-btn-row">
+          <button type="button" className="wk-btn wk-ghost wk-small" onClick={() => setSatellite(s => !s)} title="Toggle map layer">
+            <Layers size={14} /> {satellite ? 'Street' : 'Satellite'}
+          </button>
+          {aimMode ? (
+            <button
+              type="button"
+              className="wk-btn wk-small"
+              onClick={() => {
+                const c = mapRef.current?.getCenter()
+                setAimMode(false)
+                if (c) {
+                  applyPin(c.lat, c.lng, {
+                    source: 'manual_pin',
+                    accuracyM: null,
+                    banner: { tone: 'ok', label: 'Manual pin set' },
+                  })
+                }
+              }}
+            >
+              <Crosshair size={14} /> Lock pin
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="wk-btn wk-ghost wk-small"
+              onClick={() => {
+                stopWatch()
+                setAimMode(true)
+                setPinSource({ tone: 'ok', label: 'Center building, then tap Lock pin' })
+              }}
+            >
+              <Crosshair size={14} /> Aim
+            </button>
+          )}
         </div>
       </div>
 
@@ -902,8 +940,8 @@ export function SiteMapPicker({
               }
             }}
             onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void searchAddress() } }}
-            placeholder="Paste lat, lng, Google Maps link, Plus Code, or search street"
-            aria-label="Search address, Google Maps link, Plus Code, or coordinates"
+            placeholder="Street, Plus Code, link, or lat, lng"
+            aria-label="Search street, Plus Code, link, or coordinates"
           />
           {query && (
             <button
@@ -917,79 +955,30 @@ export function SiteMapPicker({
           )}
         </div>
         <button type="button" className="wk-btn wk-ghost" disabled={searching} onClick={() => void searchAddress()}>
-          {searching ? <LoaderCircle size={15} className="spin" /> : <Search size={15} />} Search
+          {searching ? <LoaderCircle size={15} className="spin" /> : <Search size={15} />} Find
         </button>
-        {desktop && token && organizationId && (
-          <button type="button" className="wk-btn wk-ghost" disabled={handoffState === 'creating'} onClick={() => void startPhoneCapture()}>
-            {handoffState === 'creating' ? <LoaderCircle size={15} className="spin" /> : <Smartphone size={15} />} Phone QR
-          </button>
-        )}
-        {locating ? (
-          <button type="button" className="wk-btn wk-ghost" onClick={stopWatch}>
-            <Square size={13} /> Stop
-          </button>
-        ) : (
-          <button type="button" className="wk-btn wk-ghost" onClick={() => void useDeviceGps()}>
-            <LocateFixed size={15} /> {desktop ? 'Browser GPS' : 'Device GPS'}
-          </button>
-        )}
-        <button type="button" className="wk-btn wk-ghost" onClick={() => setSatellite(s => !s)} title="Toggle Street roads / Satellite view">
-          <Layers size={15} /> {satellite ? 'Street' : 'Satellite'}
-        </button>
-        {aimMode ? (
-          <button
-            type="button"
-            className="wk-btn"
-            onClick={() => {
-              const c = mapRef.current?.getCenter()
-              setAimMode(false)
-              if (c) {
-                applyPin(c.lat, c.lng, {
-                  source: 'manual_pin',
-                  accuracyM: null,
-                  banner: { tone: 'ok', label: 'Manual pin placed at crosshair center (visual selection — not a GPS reading).' },
-                })
-              }
-            }}
-          >
-            <Crosshair size={15} /> Lock pin here
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="wk-btn wk-ghost"
-            onClick={() => {
-              stopWatch()
-              setAimMode(true)
-              setPinSource({ tone: 'ok', label: 'Slide & zoom the map so your workplace building sits under the center crosshair, then click Lock pin here.' })
-            }}
-          >
-            <Crosshair size={15} /> Aim crosshair
-          </button>
-        )}
       </div>
 
       {handoff && handoffState !== 'idle' && (
-        <div className="handoff-panel" role="region" aria-label="Capture location with your phone">
-          <img className="handoff-qr" src={handoff.qr} width={164} height={164} alt="QR code that opens location capture on your phone" />
+        <div className="handoff-panel" role="region" aria-label="Phone QR handoff">
+          <img className="handoff-qr" src={handoff.qr} width={144} height={144} alt="Phone location QR code" />
           <div className="handoff-body">
-            <b>Phone location handoff</b>
+            <b>Scan with phone</b>
             <ol>
-              <li>Scan this QR code with your phone camera (no phone sign-in needed).</li>
-              <li>Capture via phone GPS (≤ 35 m) or visually place the center pin on your building.</li>
-              <li>Tap <b>Send to computer</b>, then verify and confirm below before saving.</li>
+              <li>Open link on phone</li>
+              <li>Pin building or run GPS</li>
+              <li>Tap <b>Send to computer</b></li>
             </ol>
             {handoffState === 'waiting' && (
               <p className={`handoff-status ${handoffReceived ? 'ok' : ''}`} role="status" aria-live="polite">
                 {handoffReceived
-                  ? <><CheckCircle2 size={14} /> Coordinates received from phone — review provenance and confirm below.</>
-                  : <><LoaderCircle size={14} className="spin" /> Waiting for your phone… (expires {new Date(handoff.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})</>}
+                  ? <><CheckCircle2 size={14} /> Received</>
+                  : <><LoaderCircle size={14} className="spin" /> Waiting · expires {new Date(handoff.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</>}
               </p>
             )}
             {handoffState === 'expired' && (
               <p className="handoff-status warn">
-                This QR code expired.{' '}
-                <button type="button" className="link-btn" onClick={() => void startPhoneCapture()}>Create a new QR code</button>
+                Expired · <button type="button" className="link-btn" onClick={() => void startPhoneCapture()}>New QR</button>
               </p>
             )}
             <div className="wk-btn-row">
@@ -1000,16 +989,16 @@ export function SiteMapPicker({
                   try { void navigator.clipboard.writeText(handoff.url); setCopiedHandoff(true) } catch { /* ignore */ }
                 }}
               >
-                <Copy size={13} /> {copiedHandoff ? 'Copied' : 'Copy phone link'}
+                <Copy size={13} /> {copiedHandoff ? 'Copied' : 'Copy link'}
               </button>
               <a
                 className="wk-btn wk-ghost wk-small"
                 style={{ textDecoration: 'none' }}
-                href={`https://wa.me/?text=${encodeURIComponent(`Open this link on your phone to send our workplace coordinates to Registafy: ${handoff.url}`)}`}
+                href={`https://wa.me/?text=${encodeURIComponent(`Set office location: ${handoff.url}`)}`}
                 target="_blank"
                 rel="noreferrer"
               >
-                Send via WhatsApp
+                WhatsApp
               </a>
               <button type="button" className="wk-btn wk-ghost wk-small" onClick={closeHandoff}>
                 <X size={13} /> Close
@@ -1020,7 +1009,7 @@ export function SiteMapPicker({
       )}
 
       {results.length > 0 && (
-        <div className="map-results" role="listbox" aria-label={pendingShortPlusCode ? 'Select locality anchor for Plus Code' : 'Select geocoded place'}>
+        <div className="map-results" role="listbox" aria-label={pendingShortPlusCode ? 'Select area' : 'Address matches'}>
           {results.map(item => (
             <button
               key={`${item.lat},${item.lon}`}
@@ -1037,7 +1026,7 @@ export function SiteMapPicker({
                       source: 'plus_code',
                       accuracyM: null,
                       explicitAddress: short.slice(0, 180),
-                      banner: { tone: 'warn', label: `Short Plus Code ${pendingShortPlusCode} anchored to "${short}" (~14 m cell). Visually verify your building before saving.` },
+                      banner: { tone: 'warn', label: `${pendingShortPlusCode} · ${short}` },
                       zoom: 19,
                     })
                   }
@@ -1047,14 +1036,14 @@ export function SiteMapPicker({
                   source: 'geocoded_search',
                   accuracyM: null,
                   explicitAddress: short.slice(0, 180),
-                  banner: { tone: 'warn', label: 'Geocoded address/place centroid — drag the pin or use Aim crosshair to place it on your exact building.' },
+                  banner: { tone: 'warn', label: 'Area match · adjust pin to building' },
                   zoom: 18,
                 })
                 setResults([])
                 setQuery(short)
               }}
             >
-              {pendingShortPlusCode ? `Anchor ${pendingShortPlusCode} near: ${item.display_name}` : item.display_name}
+              {pendingShortPlusCode ? `${pendingShortPlusCode} near ${item.display_name}` : item.display_name}
             </button>
           ))}
         </div>
@@ -1072,7 +1061,7 @@ export function SiteMapPicker({
           <div className="map-live-street" role="status" aria-live="polite">
             {lookingUpPlace ? <LoaderCircle size={13} className="spin" /> : <MapPin size={13} />}
             <div className="map-live-street-text">
-              <b>{livePlace?.streetHud || 'Finding street name…'}</b>
+              <b>{livePlace?.streetHud || 'Locating street…'}</b>
               {livePlace?.nearHint && <small>{livePlace.nearHint}</small>}
             </div>
           </div>
@@ -1091,7 +1080,7 @@ export function SiteMapPicker({
           <>
             <CheckCircle2 size={16} />
             <div className="map-confirm-text">
-              <b>{geocoding ? 'Looking up street label…' : address || 'Workplace coordinates selected'}</b>
+              <b>{geocoding ? 'Finding street…' : address || 'Pin selected'}</b>
               <small className="mono">
                 {parsedLat.toFixed(6)}, {parsedLng.toFixed(6)} · {describeLocationProvenance(locationSource, sourceAccuracyM)}
               </small>
@@ -1102,13 +1091,11 @@ export function SiteMapPicker({
               target="_blank"
               rel="noreferrer"
             >
-              Check on Google Maps <ExternalLink size={12} />
+              Google Maps <ExternalLink size={12} />
             </a>
           </>
         ) : (
-          <span className="wk-hint" style={{ margin: 0 }}>
-            No coordinates selected yet. Paste coordinates / Google Maps place pin, search your street, or place a pin with <b>Aim crosshair</b>.
-          </span>
+          <span className="wk-hint" style={{ margin: 0 }}>No pin selected</span>
         )}
       </div>
     </div>

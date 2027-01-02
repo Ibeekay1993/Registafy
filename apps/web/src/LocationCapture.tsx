@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { CheckCircle2, ClipboardPaste, Crosshair, ExternalLink, Layers, LoaderCircle, LocateFixed, MapPin, RotateCcw, Search, Send, Square } from 'lucide-react'
+import { CheckCircle2, ClipboardPaste, ExternalLink, Layers, LoaderCircle, LocateFixed, MapPin, RotateCcw, Search, Send, Square } from 'lucide-react'
 import {
   LOCATION_SOURCE_LABEL,
   LocationError,
@@ -33,9 +33,9 @@ type TargetPoint = {
 }
 
 function invalidText(reason?: string) {
-  if (reason === 'expired') return 'This link has expired. Create a new QR code on your computer.'
-  if (reason === 'org_unavailable') return 'This organisation workspace is unavailable.'
-  return 'This capture link is not valid. Create a new QR code on your computer.'
+  if (reason === 'expired') return 'Link expired. Generate a new QR code'
+  if (reason === 'org_unavailable') return 'Organisation unavailable'
+  return 'Invalid link. Generate a new QR code'
 }
 
 function parseInlineCoords(input: string): { lat: number; lng: number; source: CaptureSource } | null {
@@ -266,13 +266,9 @@ export function LocationCapturePage() {
       schedulePlaceLookup(result.lat, result.lng, true)
 
       if (result.accuracy <= 35 && !result.coarseOnly) {
-        // Honest device GPS reading within tight 35 m site-setup threshold.
         setTarget({ lat: result.lat, lng: result.lng, source: 'device_gps', gpsAccuracyM: result.accuracy })
-        if (result.accuracy > 20) {
-          setHint(`Device GPS reported ${formatAccuracy(result.accuracy)} uncertainty. Confirm the center pin sits on your workplace building before sending.`)
-        }
+        if (result.accuracy > 20) setHint(`GPS ${formatAccuracy(result.accuracy)} · confirm building`)
       } else {
-        // Do NOT auto-accept a > 35 m reading as a valid site pin! Require explicit visual placement or a verified pin.
         setTarget(null)
         if (result.accuracy >= 100) setSatellite(false)
         setHint(preciseLocationHelp())
@@ -281,11 +277,11 @@ export function LocationCapturePage() {
     } catch (err) {
       if (err instanceof LocationError && err.code === 'aborted') { setPhase('ready'); return }
       if (err instanceof LocationError && err.code === 'denied') {
-        setError('Location is blocked for this browser. Tap the lock icon next to the address bar → Permissions → Location → Allow, then tap Start again.')
+        setError('Location blocked. Allow in browser settings')
       } else if (err instanceof LocationError && err.code === 'unavailable') {
-        setError('Your phone browser returned no location fix. Slide the map to place the center pin on your building, or paste your building’s Google Maps link below.')
+        setError('No GPS fix. Aim pin or paste link below')
       } else {
-        setError(err instanceof Error ? err.message : 'Could not read your location.')
+        setError(err instanceof Error ? err.message : 'Location unavailable')
       }
       setPhase('ready')
     } finally {
@@ -306,7 +302,7 @@ export function LocationCapturePage() {
       setFix(null)
       setTarget({ lat: inline.lat, lng: inline.lng, source: inline.source, gpsAccuracyM: null })
       if (inline.source === 'google_maps_viewport') {
-        setHint('This link contains a map camera center (@lat,lng), not a dropped building pin. Verify the center pin sits on your actual building before sending.')
+        setHint('Camera center (@lat,lng) · confirm building')
       }
       setSatellite(true)
       setPhase('review')
@@ -315,7 +311,7 @@ export function LocationCapturePage() {
     }
     const url = extractMapsUrl(q)
     if (!url) {
-      setError('Paste a Google Maps Share link (https://maps.app.goo.gl/…) or exact lat, lng.')
+      setError('Paste a Google Maps link or lat, lng')
       return
     }
     abortRef.current?.abort()
@@ -343,7 +339,7 @@ export function LocationCapturePage() {
       setFix(null)
       setTarget({ lat: pt.lat, lng: pt.lng, source: src, gpsAccuracyM: null })
       if (src === 'google_maps_viewport') {
-        setHint('This link resolved to a map camera center (@lat,lng), which can differ from the building entrance. Confirm the center pin on your building before sending.')
+        setHint('Camera center (@lat,lng) · confirm building')
       }
       setSatellite(true)
       setPhase('review')
@@ -416,17 +412,12 @@ export function LocationCapturePage() {
 
       {mapReady && (
         <>
-          {phase === 'sent' ? (
+          {phase === 'sent' && (
             <div className="cap-done">
-              <CheckCircle2 size={32} />
-              <b>Coordinates sent to your computer</b>
-              <p>Review the coordinates and provenance on your computer, check the verification box, and click <b>Save site</b>.</p>
-              <button type="button" className="wk-btn wk-ghost" onClick={() => void start()}><RotateCcw size={15} /> Capture again</button>
+              <CheckCircle2 size={28} />
+              <b>Sent to computer</b>
+              <button type="button" className="wk-btn wk-ghost wk-small" onClick={() => void start()}><RotateCcw size={14} /> Retake</button>
             </div>
-          ) : (
-            <p className="cap-note">
-              <Crosshair size={15} /> Capture via <b>device GPS</b>, position the <b>center pin</b> manually on your building, or paste a <b>Google Maps link</b>.
-            </p>
           )}
 
           <div className="map-canvas-wrap">
@@ -434,7 +425,7 @@ export function LocationCapturePage() {
               <div className="map-live-street" role="status" aria-live="polite">
                 {lookingUpPlace ? <LoaderCircle size={13} className="spin" /> : <MapPin size={13} />}
                 <div className="map-live-street-text">
-                  <b>{livePlace?.streetHud || 'Finding street name…'}</b>
+                  <b>{livePlace?.streetHud || 'Locating street…'}</b>
                   {livePlace?.nearHint && <small>{livePlace.nearHint}</small>}
                 </div>
               </div>
@@ -452,20 +443,20 @@ export function LocationCapturePage() {
             <div className={`cap-meter cap-${tone}`} role="status" aria-live="polite">
               <div>
                 <span>Source</span>
-                <b style={{ fontSize: 13 }}>{target ? LOCATION_SOURCE_LABEL[target.source] : 'GPS sampling'}</b>
+                <b style={{ fontSize: 13 }}>{target ? LOCATION_SOURCE_LABEL[target.source] : 'GPS'}</b>
               </div>
               <div>
-                <span>GPS uncertainty</span>
+                <span>Uncertainty</span>
                 <b>
                   {target
                     ? (target.source === 'device_gps' && target.gpsAccuracyM != null ? formatAccuracy(target.gpsAccuracyM) : 'Not GPS')
-                    : (Number.isFinite(gpsQuality) ? formatAccuracy(gpsQuality) : 'Waiting…')}
+                    : (Number.isFinite(gpsQuality) ? formatAccuracy(gpsQuality) : '—')}
                 </b>
               </div>
               <div>
-                <span>Coordinates</span>
+                <span>Coords</span>
                 <b className="mono" style={{ fontSize: 12 }}>
-                  {target ? `${target.lat.toFixed(5)}, ${target.lng.toFixed(5)}` : 'Unconfirmed'}
+                  {target ? `${target.lat.toFixed(5)}, ${target.lng.toFixed(5)}` : '—'}
                 </b>
               </div>
             </div>
@@ -473,45 +464,26 @@ export function LocationCapturePage() {
 
           {phase === 'review' && !target && fix && (
             <p className="cap-alert cap-bad" role="alert">
-              <b>Rejected {formatAccuracy(fix.accuracy)} device reading for automatic pinning:</b> uncertainty exceeds the 35 m site-setup threshold. Either slide the map so your workplace building sits under the center pin (saves as <b>Manual map pin</b>) or paste your building’s Google Maps link below.
+              GPS {formatAccuracy(fix.accuracy)} too wide (&gt; 35 m). Move the map pin or paste a link
             </p>
           )}
 
           {hint && <p className="cap-alert cap-warn">{hint}</p>}
           {error && <p className="cap-alert cap-bad" role="alert">{error}</p>}
 
-          {target && phase !== 'sent' && (
-            <div className="cap-review-bar">
-              <span>
-                {livePlace?.cleanAddress
-                  ? <><b>{livePlace.cleanAddress}</b> (address hint only — coordinates stay exact)</>
-                  : 'Confirm the center pin sits directly on your workplace building.'}
-              </span>
-              <a
-                className="wk-btn wk-ghost wk-small"
-                style={{ textDecoration: 'none' }}
-                href={`https://www.google.com/maps/search/?api=1&query=${target.lat.toFixed(6)},${target.lng.toFixed(6)}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Check on Google Maps <ExternalLink size={12} />
-              </a>
-            </div>
-          )}
-
           <div className="cap-actions">
             {phase === 'ready' && !target && (
               <button type="button" className="wk-btn cap-primary" onClick={() => void start()}>
-                <LocateFixed size={17} /> Start GPS capture
+                <LocateFixed size={17} /> Use GPS
               </button>
             )}
             {phase === 'ready' && target && (
               <>
                 <button type="button" className="wk-btn cap-primary" onClick={() => setPhase('review')}>
-                  <CheckCircle2 size={16} /> Review selected pin
+                  <CheckCircle2 size={16} /> Confirm pin
                 </button>
                 <button type="button" className="wk-btn wk-ghost" onClick={() => void start()}>
-                  <LocateFixed size={16} /> Use GPS
+                  <LocateFixed size={16} /> GPS
                 </button>
               </>
             )}
@@ -528,11 +500,10 @@ export function LocationCapturePage() {
                   disabled={phase === 'sending' || !target}
                   onClick={() => void send()}
                 >
-                  {phase === 'sending' ? <LoaderCircle size={16} className="spin" /> : <Send size={16} />}{' '}
-                  Send to computer
+                  {phase === 'sending' ? <LoaderCircle size={16} className="spin" /> : <Send size={16} />} Send
                 </button>
                 <button type="button" className="wk-btn wk-ghost" disabled={phase === 'sending'} onClick={() => void start()}>
-                  <RotateCcw size={15} /> Retry GPS
+                  <RotateCcw size={15} /> GPS
                 </button>
               </>
             )}
@@ -541,14 +512,8 @@ export function LocationCapturePage() {
           {phase !== 'sent' && (
             <div className="cap-indoor-gmaps">
               <div className="wk-btn-row" style={{ marginBottom: 8 }}>
-                <a
-                  className="wk-btn wk-ghost wk-small"
-                  style={{ textDecoration: 'none' }}
-                  href="https://www.google.com/maps"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  1. Open Google Maps <ExternalLink size={12} />
+                <a className="wk-btn wk-ghost wk-small" style={{ textDecoration: 'none' }} href="https://www.google.com/maps" target="_blank" rel="noreferrer">
+                  Google Maps <ExternalLink size={12} />
                 </a>
                 <button
                   type="button"
@@ -557,11 +522,22 @@ export function LocationCapturePage() {
                     try {
                       const clip = (await navigator.clipboard.readText()).trim()
                       if (clip) { setPasteInput(clip); await resolvePasted(clip) }
-                    } catch { /* user can paste manually into input */ }
+                    } catch { /* manual fallback */ }
                   }}
                 >
-                  <ClipboardPaste size={13} /> 2. Paste from Google Maps
+                  <ClipboardPaste size={13} /> Paste pin
                 </button>
+                {target && (
+                  <a
+                    className="wk-btn wk-ghost wk-small"
+                    style={{ textDecoration: 'none', marginLeft: 'auto' }}
+                    href={`https://www.google.com/maps/search/?api=1&query=${target.lat.toFixed(6)},${target.lng.toFixed(6)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Check <ExternalLink size={12} />
+                  </a>
+                )}
               </div>
               <div className="cap-paste-row">
                 <input
@@ -574,8 +550,8 @@ export function LocationCapturePage() {
                     }
                   }}
                   onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void resolvePasted() } }}
-                  placeholder="Or paste Google Maps Share link / lat, lng here"
-                  aria-label="Paste Google Maps Share link"
+                  placeholder="Maps link or lat, lng"
+                  aria-label="Paste Google Maps link or coordinates"
                 />
                 <button type="button" className="wk-btn wk-ghost wk-small" disabled={resolvingLink || !pasteInput.trim()} onClick={() => void resolvePasted()}>
                   {resolvingLink ? <LoaderCircle size={14} className="spin" /> : <Search size={14} />} Pin

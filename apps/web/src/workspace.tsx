@@ -30,7 +30,6 @@ import { SkeletonRows } from './components/LoadingState'
 import {
   LOCATION_SOURCE_LABEL,
   capturePreciseLocation,
-  describeLocationProvenance,
   formatAccuracy,
   isValidCoordinatePair,
   type LocationSource,
@@ -247,8 +246,8 @@ function Overview({ ctx, go, orgSlug }: { ctx: Ctx; go: (p: PageId) => void; org
       {data && policy.data && !policy.data.has_default_site && MANAGE_PEOPLE.includes(ctx.role) && (
         <div className="face-prompt-banner" role="status">
           <div>
-            <b>Geofence not active yet</b>
-            <span>Add your office location in Sites and set it as Default site in Roster to block off-site clock-ins.</span>
+            <b>Geofence not active</b>
+            <span>Link a Default site to block off-site clock-ins</span>
           </div>
           <button type="button" className="wk-btn wk-small" onClick={() => go('sites')}>
             <MapPin size={14} /> Set up site
@@ -275,8 +274,8 @@ function Overview({ ctx, go, orgSlug }: { ctx: Ctx; go: (p: PageId) => void; org
             >
               <p className="wk-hint">
                 {data.organization.status === 'pending'
-                  ? 'Start a trial or activate to enable attendance recording.'
-                  : 'Activate when ready for live operations.'}
+                  ? 'Activate to enable attendance'
+                  : 'Activate for live operations'}
               </p>
               <Msg msg={act.msg} />
             </Card>
@@ -406,17 +405,17 @@ function InviteLinkModal({
         </div>
         {invite.emailSent ? (
           <p className="wk-msg wk-msg-ok" style={{ margin: 0 }}>
-            Email sent to <b>{invite.email}</b> with their one-click invitation link. Expires in 7 days or once used.
+            Sent to <b>{invite.email}</b> · expires in 7 days
           </p>
         ) : (
           <p className="wk-hint">
-            Send this single-use link or 6-digit code to <b>{invite.email}</b>. Locked to their email — expires in 7 days or once used.
+            Single-use invite for <b>{invite.email}</b> · expires in 7 days
           </p>
         )}
         {invite.inviteCode && (
           <div className="invite-code-box">
             <div>
-              <span className="wk-hint" style={{ display: 'block', fontSize: 12 }}>6-digit invite code (single-use, 7-day expiry)</span>
+              <span className="wk-hint" style={{ display: 'block', fontSize: 12 }}>6-digit code</span>
               <strong className="invite-code-digits mono">{invite.inviteCode}</strong>
             </div>
             <button type="button" className="wk-btn wk-ghost wk-small" onClick={() => void copy(invite.inviteCode!, '6-digit code copied.')}>
@@ -476,7 +475,7 @@ function InviteLinkModal({
         {feedback && <p className="wk-msg wk-msg-ok" style={{ margin: 0 }}>{feedback}</p>}
         {!invite.emailSent && (
           <p className="wk-hint" style={{ fontSize: 12 }}>
-            Automatic email delivery did not complete for this invite, so share it via WhatsApp, Gmail, Email app, or Copy.
+            Email failed — share via WhatsApp, Gmail, or Copy
           </p>
         )}
         <div className="bio-modal-actions">
@@ -923,32 +922,13 @@ function Sites({ ctx }: { ctx: Ctx }) {
     <>
       {canManage && (
         <Card
-          title={editingSiteId ? 'Update & verify workplace location' : 'Set office location & geofence'}
+          title={editingSiteId ? 'Edit site' : 'Add site'}
           action={editingSiteId ? (
             <button type="button" className="wk-btn wk-ghost wk-small" onClick={resetForm}>
-              Cancel edit
+              Cancel
             </button>
           ) : undefined}
         >
-          <details className="map-guide">
-            <summary>How workplace location &amp; geofencing work</summary>
-            <div className="map-guide-grid">
-              <div>
-                <b>1 · Select your building coordinates</b>
-                <ol>
-                  <li>Click <b>1. Open Google Maps</b> → right-click your building (or long-press → Share → Copy on phone) → click <b>2. Paste location</b>.</li>
-                  <li>Or search your street/area and position the pin visually with <b>Aim crosshair</b>.</li>
-                </ol>
-              </div>
-              <div>
-                <b>2 · Verify provenance &amp; boundary separately</b>
-                <ol>
-                  <li>Reverse-geocoded street names only fill the address label — they never move your coordinates.</li>
-                  <li><b>Geofence radius</b> defines your workplace boundary; <b>Max employee GPS error</b> rejects poor clock-in fixes separately.</li>
-                </ol>
-              </div>
-            </div>
-          </details>
           <form className="wk-form" onSubmit={e => void submit(e)}>
             <Suspense fallback={<SkeletonRows rows={4} />}>
               <SiteMapPicker
@@ -979,22 +959,22 @@ function Sites({ ctx }: { ctx: Ctx }) {
               />
             </Suspense>
 
-            <Field label="Site name"><input required value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="e.g. Main office" /></Field>
-            <Field label="Address label (display only — does not alter coordinates)">
+            <Field label="Site name"><input required value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="Main office" /></Field>
+            <Field label="Address label">
               <input
                 value={f.address}
                 onChange={e => {
                   setAddressEditedByUser(e.target.value.trim().length > 0)
                   setF({ ...f, address: e.target.value })
                 }}
-                placeholder="Auto-suggested from map pin, or type your workplace address"
+                placeholder="Optional display address"
               />
             </Field>
 
             <div className="wk-field" style={{ gridColumn: '1 / -1' }}>
-              <span>Workplace geofence radius (authorised boundary)</span>
+              <span>Geofence radius</span>
               <div className="radius-pills">
-                {([[50, '50 m · Small office'], [100, '100 m · Compound (Best)'], [150, '150 m · Multi-floor'], [250, '250 m · Large campus']] as const).map(([val, lbl]) => (
+                {([[50, '50 m'], [100, '100 m'], [150, '150 m'], [250, '250 m']] as const).map(([val, lbl]) => (
                   <button
                     key={val}
                     type="button"
@@ -1005,13 +985,10 @@ function Sites({ ctx }: { ctx: Ctx }) {
                   </button>
                 ))}
               </div>
-              <small className="wk-hint" style={{ fontSize: 12 }}>
-                Defines the physical premises boundary. Employee GPS uncertainty is checked separately against Max employee GPS error (±{f.accuracyLimit} m).
-              </small>
             </div>
 
             <details className="coords-details" style={{ gridColumn: '1 / -1' }}>
-              <summary>Edit coordinates &amp; employee GPS uncertainty limit manually</summary>
+              <summary>Advanced</summary>
               <div className="wk-form" style={{ marginTop: 10 }}>
                 <Field label="Latitude">
                   <input
@@ -1041,53 +1018,49 @@ function Sites({ ctx }: { ctx: Ctx }) {
                     placeholder="3.947000"
                   />
                 </Field>
-                <Field label="Geofence radius (m)"><input required type="number" min={25} max={5000} value={f.radius} onChange={e => setF({ ...f, radius: e.target.value })} /></Field>
-                <Field label="Max employee GPS error (m)"><input required type="number" min={5} max={500} value={f.accuracyLimit} onChange={e => setF({ ...f, accuracyLimit: e.target.value })} /></Field>
+                <Field label="Radius (m)"><input required type="number" min={25} max={5000} value={f.radius} onChange={e => setF({ ...f, radius: e.target.value })} /></Field>
+                <Field label="Max GPS error (m)"><input required type="number" min={5} max={500} value={f.accuracyLimit} onChange={e => setF({ ...f, accuracyLimit: e.target.value })} /></Field>
               </div>
             </details>
 
             {coordsValid && (
               <div className="site-verify-box" style={{ gridColumn: '1 / -1' }}>
-                <b>Verify selected workplace coordinates before saving</b>
                 <div className="site-verify-grid">
                   <div>
-                    <span>Coordinates (exact stored values)</span>
+                    <span>Coordinates</span>
                     <b className="mono">{latNum.toFixed(6)}, {lngNum.toFixed(6)}</b>
                   </div>
                   <div>
-                    <span>Acquisition source</span>
+                    <span>Source</span>
                     <b>{LOCATION_SOURCE_LABEL[locationSource]}</b>
                   </div>
                   <div>
-                    <span>Source GPS uncertainty</span>
+                    <span>GPS uncertainty</span>
                     <b>
                       {(locationSource === 'device_gps' || locationSource === 'phone_handoff') && sourceAccuracyM != null
                         ? formatAccuracy(sourceAccuracyM)
-                        : 'Not a GPS reading'}
+                        : 'Not GPS'}
                     </b>
                   </div>
                   <div>
-                    <span>Boundary vs clock-in GPS limit</span>
-                    <b className="mono">{f.radius} m fence · ±{f.accuracyLimit} m max error</b>
+                    <span>Geofence</span>
+                    <b className="mono">{f.radius} m · ±{f.accuracyLimit} m limit</b>
                   </div>
                 </div>
-                <small className="wk-hint" style={{ margin: 0 }}>
-                  {describeLocationProvenance(locationSource, sourceAccuracyM)}
-                </small>
-                <label className="bio-consent" style={{ marginTop: 4 }}>
+                <label className="bio-consent">
                   <input type="checkbox" checked={adminVerified} onChange={e => setAdminVerified(e.target.checked)} />
-                  <span><b>I have verified on the map that these coordinates sit on our workplace building/premises</b></span>
+                  <span>Confirmed on workplace building</span>
                 </label>
               </div>
             )}
 
             <label className="bio-consent" style={{ gridColumn: '1 / -1' }}>
               <input type="checkbox" checked={makeDefault} onChange={e => setMakeDefault(e.target.checked)} />
-              <span><b>Set as Default site for Standard hours</b> (enforces this geofence at clock-in)</span>
+              <span>Set as default site</span>
             </label>
             <div className="wk-actions">
               <button className="wk-btn" disabled={act.busy || !coordsValid || !adminVerified}>
-                {editingSiteId ? 'Update verified site' : 'Save verified site & activate geofence'}
+                {editingSiteId ? 'Update site' : 'Save site'}
               </button>
             </div>
           </form>
@@ -1193,39 +1166,36 @@ function CheckinSecurityCard({ ctx }: { ctx: Ctx }) {
   }, [policy.data])
 
   return (
-    <Card title="Check-in security rules">
-      <p className="wk-hint" style={{ marginBottom: 14 }}>
-        Control what employees must pass before clocking in and stop one phone or browser from clocking in friends.
-      </p>
+    <Card title="Check-in rules">
       <form
         className="wk-form"
         onSubmit={e => {
           e.preventDefault()
-          void save.run('saveCheckinPolicy', { proofPolicy: proof, requireSiteGeofence: reqSite, blockSharedBrowser: blockShared }, 'Security rules saved')
+          void save.run('saveCheckinPolicy', { proofPolicy: proof, requireSiteGeofence: reqSite, blockSharedBrowser: blockShared }, 'Saved')
         }}
       >
-        <Field label="Proof required before clock-in">
+        <Field label="Proof">
           <CustomSelect
             value={proof}
             onChange={v => setProof(v as 'off' | 'any' | 'biometric')}
-            ariaLabel="Proof required before clock-in"
+            ariaLabel="Proof required"
             options={[
-              { value: 'any', label: 'Fingerprint / Face ID or live photo (Recommended)' },
-              { value: 'biometric', label: 'Fingerprint / Face ID only (Strictest)' },
-              { value: 'off', label: 'Optional (testing / laptops without camera)' },
+              { value: 'any', label: 'Biometric or live photo' },
+              { value: 'biometric', label: 'Biometric only' },
+              { value: 'off', label: 'Optional' },
             ]}
           />
         </Field>
         <label className="bio-consent" style={{ gridColumn: '1 / -1' }}>
           <input type="checkbox" checked={blockShared} onChange={e => setBlockShared(e.target.checked)} />
-          <span><b>Anti-buddy-punching lock:</b> block one phone/browser from clocking in two different employees within 20 hours.</span>
+          <span>One device per worker (20h lock)</span>
         </label>
         <label className="bio-consent" style={{ gridColumn: '1 / -1' }}>
           <input type="checkbox" checked={reqSite} onChange={e => setReqSite(e.target.checked)} />
-          <span><b>Require site geofence:</b> block clock-ins until a Default site boundary is active above.{policy.data && !policy.data.has_default_site ? ' (No Default site linked yet.)' : ''}</span>
+          <span>Block clock-in without default site{policy.data && !policy.data.has_default_site ? ' (none set)' : ''}</span>
         </label>
         <div className="wk-actions">
-          <button className="wk-btn" disabled={save.busy}>Save security rules</button>
+          <button className="wk-btn" disabled={save.busy}>Save rules</button>
         </div>
       </form>
       <Msg msg={save.msg} />
@@ -1299,7 +1269,7 @@ function Roster({ ctx }: { ctx: Ctx }) {
     <>
       {canShift && (
         <Card
-          title="Default working hours (no manual roster needed)"
+          title="Default hours"
           action={
             <label className="wk-toggle">
               <input type="checkbox" checked={d.enabled} onChange={e => setD({ ...d, enabled: e.target.checked })} />
@@ -1307,9 +1277,6 @@ function Roster({ ctx }: { ctx: Ctx }) {
             </label>
           }
         >
-          <p className="wk-hint" style={{ marginBottom: 14 }}>
-            Every active worker automatically uses these hours, closing time, and site unless given a specific shift below.
-          </p>
           <div className="preset-row">
             {PRESETS.map(([label, st, en]) => (
               <button
@@ -1390,10 +1357,7 @@ function Roster({ ctx }: { ctx: Ctx }) {
         </Card>
       )}
       {canAssign && (
-        <Card title="Auto-rotate shifts (week on week)">
-          <p className="wk-hint" style={{ marginBottom: 14 }}>
-            Pick your shifts and staff once — Registafy rotates everyone week-by-week automatically and shows each worker their upcoming shifts on their <b>Today</b> screen.
-          </p>
+        <Card title="Auto-rotate shifts">
           <form
             className="wk-form"
             onSubmit={e => {
@@ -2068,8 +2032,8 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
       {data && faceProfile.data && faceProfile.data.applicable !== false && !faceProfile.data.enrolled && (
         <div className="face-prompt-banner" role="status">
           <div>
-            <b>Complete your profile</b>
-            <span>Add a reference face photo so your organisation can verify your identity during check-ins.</span>
+            <b>Add face photo</b>
+            <span>Required for profile checks</span>
           </div>
           <button type="button" className="wk-btn wk-small" onClick={() => go('security')}>
             <Camera size={14} /> Add photo
@@ -2124,16 +2088,12 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
 
             {!proofSatisfied && (
               <p className="wk-hint" style={{ margin: 0 }}>
-                {proofMode === 'biometric'
-                  ? 'Verify your fingerprint or Face ID above to enable clock-in.'
-                  : 'Complete Fingerprint / Face ID or take a live face photo above to enable clock-in.'}
+                {proofMode === 'biometric' ? 'Verify biometrics above to clock in' : 'Verify biometrics or take a photo above'}
               </p>
             )}
             {policy.data && !policy.data.has_default_site && (
               <p className="wk-msg wk-msg-warn" style={{ margin: 0 }}>
-                {siteBlocked
-                  ? 'Your organisation has not set a site boundary yet. Clock-in is paused until a Default site is linked in Roster.'
-                  : 'No site geofence linked yet — GPS location is recorded, and your admin can link a Default site in Roster to block off-site check-ins.'}
+                {siteBlocked ? 'Paused until admin sets a default site' : 'No site geofence linked yet'}
               </p>
             )}
 
@@ -2266,38 +2226,38 @@ function Plans({ orgName }: { orgName: string }) {
   const tiers = [
     {
       name: 'Free',
-      tag: 'Current plan',
-      desc: 'Active immediately when you create your organisation. Ideal for pilots and small teams.',
+      tag: 'Current',
+      desc: 'Pilots and small teams',
       features: [
-        'Invite-only worker & role links',
-        'GPS geofence & map pin picker',
-        'WebAuthn Fingerprint / Face ID',
-        'Shift roster & early-leave requests',
-        'Append-only audit log & CSV export',
+        'Invite-only onboarding',
+        'GPS geofence & map pin',
+        'Fingerprint / Face ID',
+        'Shift roster & late reports',
+        'Audit log & CSV export',
       ],
       cta: null,
     },
     {
       name: 'Growth',
-      tag: 'Coming soon',
-      desc: 'For growing multi-branch organisations needing branded delivery and automation.',
+      tag: 'Soon',
+      desc: 'Multi-branch teams',
       features: [
         'Everything in Free',
-        'Custom branded email sender',
-        'Supervisor scoping by site & team',
-        'Scheduled payroll-ready exports',
+        'Custom email sender',
+        'Site-scoped supervisors',
+        'Scheduled payroll exports',
       ],
       cta: supportEmail ? `mailto:${supportEmail}?subject=${encodeURIComponent(`Upgrade inquiry for ${orgName} — Growth plan`)}` : null,
     },
     {
       name: 'Enterprise',
-      tag: 'Coming soon',
-      desc: 'For high-security operations requiring verified identity providers and SLAs.',
+      tag: 'Soon',
+      desc: 'Verified ID & SLAs',
       features: [
         'Everything in Growth',
-        'Smile ID / AWS Rekognition face & liveness',
-        'Dedicated data-retention policies',
-        'Priority support & onboarding',
+        'Smile ID / AWS face matching',
+        'Custom retention policy',
+        'Priority onboarding',
       ],
       cta: supportEmail ? `mailto:${supportEmail}?subject=${encodeURIComponent(`Upgrade inquiry for ${orgName} — Enterprise plan`)}` : null,
     },
@@ -2306,10 +2266,10 @@ function Plans({ orgName }: { orgName: string }) {
   return (
     <div className="plans-grid">
       {tiers.map(tier => (
-        <section className={`wk-card plan-card ${tier.tag === 'Current plan' ? 'plan-current' : ''}`} key={tier.name}>
+        <section className={`wk-card plan-card ${tier.tag === 'Current' ? 'plan-current' : ''}`} key={tier.name}>
           <div className="wk-card-head">
             <h3>{tier.name}</h3>
-            <span className={`wk-chip ${tier.tag === 'Current plan' ? 'wk-ok' : 'wk-neutral'}`}>{tier.tag}</span>
+            <span className={`wk-chip ${tier.tag === 'Current' ? 'wk-ok' : 'wk-neutral'}`}>{tier.tag}</span>
           </div>
           <p className="wk-hint">{tier.desc}</p>
           <ul className="plan-list">
@@ -2323,7 +2283,7 @@ function Plans({ orgName }: { orgName: string }) {
             </a>
           ) : (
             <button type="button" className="wk-btn wk-ghost" disabled style={{ width: '100%' }}>
-              {tier.tag === 'Current plan' ? 'Active' : 'Coming soon'}
+              {tier.tag === 'Current' ? 'Active' : 'Coming soon'}
             </button>
           )}
         </section>
