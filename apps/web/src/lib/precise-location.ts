@@ -1,8 +1,13 @@
 // Precise location engine used by the Sites picker and the phone capture page.
 //
-// Why this exists: a single navigator.geolocation reading is often a cached or Wi-Fi/cell estimate
-// (50 m - 3 km off). Phones need several seconds of high-accuracy readings for the GPS chip to
-// settle, and the best result comes from averaging the tightest cluster of readings with outliers removed.
+// IMPORTANT: Never call getCurrentPosition({ enableHighAccuracy: false }) here — that injects a
+// ±300 m – ±2 km cell-tower / Wi-Fi estimate (far from the user's actual road/house) into the buffer!
+// Instead, we request ONLY hardware high-accuracy readings (enableHighAccuracy: true, maximumAge: 0),
+// discard coarse readings once real GPS (< 100 m) locks on, remove spatial outliers, and return the
+// accuracy-weighted mean (1 / accuracy²) of the tightest cluster.
+//
+// Also detects Android 12+ / iOS 14+ "Approximate location" browser permission immediately: when the
+// OS fuzzes location to ~300 m – 2 km, Android often emits just ONE reading (~500 m) and stops.
 
 export type LocationReading = { lat: number; lng: number; accuracy: number; at: number }
 
@@ -12,7 +17,7 @@ export type LocationProgress = {
   accuracy: number // best single-reading accuracy so far (metres)
   samples: number
   elapsedMs: number
-  coarseOnly: boolean // every reading >= 500 m -> Approximate permission / no GPS chip
+  coarseOnly: boolean // best reading >= 150 m -> Approximate permission or no GPS fix yet
 }
 
 export type LocationFix = LocationProgress & { goodSamples: number }
@@ -67,10 +72,12 @@ function weightedMean(rs: LocationReading[]): { lat: number; lng: number } {
 function summarize(readings: LocationReading[], startedAt: number): LocationFix | null {
   if (readings.length === 0) return null
   const best = Math.min(...readings.map(r => r.accuracy))
-  let good = readings.filter(r => r.accuracy <= Math.max(best * 1.6, best + 8))
+  // As soon as any real GPS reading (< 100 m) arrives, completely exclude coarse >= 150 m readings.
+  const pool = best < 100 ? readings.filter(r => r.accuracy < 120) : readings
+  let good = pool.filter(r => r.accuracy <= Math.max(best * 1.5, best + 6))
   const centre = weightedMean(good)
-  good = good.filter(r => distanceMeters(r.lat, r.lng, centre.lat, centre.lng) <= Math.max(r.accuracy * 1.5, best * 2, 15))
-  if (good.length === 0) good = [readings.reduce((a, b) => (a.accuracy <= b.accuracy ? a : b))]
+  good = good.filter(r => distanceMeters(r.lat, r.lng, centre.lat, centre.lng) <= Math.max(r.accuracy * 1.4, best * 1.8, 12))
+  if (good.length === 0) good = [pool.reduce((a, b) => (a.accuracy <= b.accuracy ? a : b))]
   const mean = weightedMean(good)
   return {
     lat: mean.lat,
@@ -79,7 +86,8 @@ function summarize(readings: LocationReading[], startedAt: number): LocationFix 
     samples: readings.length,
     goodSamples: good.length,
     elapsedMs: Date.now() - startedAt,
-    coarseOnly: readings.length >= 2 && readings.every(r => r.accuracy >= 500),
+    // Even a SINGLE >= 150 m reading (like Android's ±500 m Approximate mode) is flagged as coarse!
+    coarseOnly: best >= 150,
   }
 }
 
@@ -91,7 +99,7 @@ export function capturePreciseLocation(opts: {
   signal?: AbortSignal
 } = {}): Promise<LocationFix> {
   const minMs = opts.minMs ?? 6000
-  const maxMs = opts.maxMs ?? 25000
+  const maxMs = opts.maxMs ?? 24000
   const target = opts.targetAccuracy ?? 12
 
   return new Promise((resolve, reject) => {
@@ -137,15 +145,20 @@ export function capturePreciseLocation(opts: {
       if (!fix) return
       opts.onProgress?.(fix)
       const elapsed = Date.now() - startedAt
-      if (elapsed >= minMs && fix.accuracy <= target && (fix.goodSamples >= 2 || elapsed >= minMs + 4000)) {
+      if (elapsed >= minMs && fix.accuracy <= target && (fix.goodSamples >= 2 || elapsed >= minMs + 3500)) {
+        finish()
+      } else if (elapsed >= minMs + 5000 && fix.accuracy <= 20 && fix.goodSamples >= 2) {
+        finish()
+      } else if (elapsed >= 8000 && fix.coarseOnly && readings.length <= 2) {
+        // Android/iOS "Approximate Location" mode emits 1-2 ~500 m readings and never improves.
+        // Finish promptly at 8s so we can show the user the exact "Turn on Precise Location" fix or crosshair!
         finish()
       }
     }
 
     const recordReading = (pos: GeolocationPosition) => {
       if (done) return
-      // Ignore stale fixes older than 20s before capture started, while accepting stationary OS fused fixes.
-      if (pos.timestamp && pos.timestamp < startedAt - 20_000) return
+      if (pos.timestamp && pos.timestamp < startedAt - 15_000) return
       const acc = pos.coords.accuracy
       if (!Number.isFinite(acc) || acc <= 0) return
       readings.push({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: acc, at: Date.now() })
@@ -153,20 +166,7 @@ export function capturePreciseLocation(opts: {
       maybeFinishEarly()
     }
 
-    // Fast warm-up probe so stationary devices show immediate feedback while GPS satellites lock on.
-    navigator.geolocation.getCurrentPosition(
-      recordReading,
-      err => {
-        if (done) return
-        lastErr = err
-        if (err.code === err.PERMISSION_DENIED) {
-          cleanup()
-          reject(new LocationError('denied', 'Location permission is blocked.'))
-        }
-      },
-      { enableHighAccuracy: false, maximumAge: 15_000, timeout: 5000 },
-    )
-
+    // Pure high-accuracy hardware GPS stream ONLY — never pollute with enableHighAccuracy: false.
     watchId = navigator.geolocation.watchPosition(
       recordReading,
       err => {
@@ -176,7 +176,6 @@ export function capturePreciseLocation(opts: {
           cleanup()
           reject(new LocationError('denied', 'Location permission is blocked.'))
         }
-        // POSITION_UNAVAILABLE / TIMEOUT are often transient while GPS warms up: keep waiting until maxMs.
       },
       { enableHighAccuracy: true, maximumAge: 0, timeout: maxMs },
     )
@@ -198,10 +197,10 @@ export function formatAccuracy(m: number): string {
 export function preciseLocationHelp(): string {
   const p = platformHint()
   if (p === 'android') {
-    return 'Your phone is only sharing Approximate location with this browser. Open Settings → Apps → (Chrome/Edge) → Permissions → Location → turn ON "Use precise location". Also turn on Settings → Location → Google Location Accuracy.'
+    return 'Why ±500 m? Android is giving this browser "Approximate location" instead of real GPS. Fix in 2 taps: tap the lock/settings icon in your browser address bar → Permissions → Location → switch ON "Precise location" (or Android Settings → Apps → Edge/Chrome → Permissions → Location → Use precise location), then tap Retry GPS.'
   }
   if (p === 'ios') {
-    return 'Your iPhone is only sharing Approximate location. Open Settings → Privacy & Security → Location Services → Safari Websites (or Chrome) → turn ON "Precise Location".'
+    return 'Why ±500 m? Your iPhone is sharing "Approximate" location with this browser. Open iPhone Settings → Privacy & Security → Location Services → Safari Websites (or Chrome/Edge) → turn ON "Precise Location", then tap Retry GPS.'
   }
-  return 'This computer has no GPS chip, so the browser can only estimate your position from your internet provider or Wi-Fi (often kilometres off). Use "Capture with phone" instead.'
+  return 'This computer has no GPS chip, so it can only estimate from your internet provider or Wi-Fi (hundreds of metres off). Use "Capture with phone" instead.'
 }

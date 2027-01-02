@@ -1480,3 +1480,63 @@ button, input, select { font-family: inherit; }
 .cap-done p { margin: 0; font-size: 13.5px; line-height: 1.5; }
 .cap-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
 .cap-primary { flex: 1 1 200px; justify-content: center; height: 42px; }
+.cap-paste-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.cap-paste-row input {
+  flex: 1 1 180px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  outline: none;
+}
+.cap-paste-row input:focus { border-color: var(--brand); }
+
+/* Uber / Bolt style fixed center crosshair overlay */
+.map-canvas-wrap {
+  position: relative;
+  width: 100%;
+}
+.map-crosshair {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.map-crosshair-pin {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border-radius: 50% 50% 50% 0;
+  background: #2563eb;
+  border: 2.5px solid #ffffff;
+  transform: translateY(-16px) rotate(-45deg);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.45);
+}
+.map-crosshair-pin::after {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border-radius: 50%;
+  background: #ffffff;
+}
+.map-crosshair-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #2563eb;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.25);
+}

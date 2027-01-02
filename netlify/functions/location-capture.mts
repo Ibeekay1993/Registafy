@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto'
 import { neon } from '@neondatabase/serverless'
 import { getAccessConfigError, getConfig, json } from '../lib/auth.mts'
+import { resolveGoogleMapsLink } from '../lib/maps-link.mts'
 
-// Phone side of the laptop -> phone GPS handoff. The phone does not need to be signed in:
-// the short-lived random token in the QR code is the only credential, and it can only
-// submit a pending coordinate that the signed-in admin must still confirm on the laptop.
+// Phone side of the laptop -> phone GPS handoff.
 //   GET  /api/location-capture?token=...   -> { valid, organization_name, expires_at }
+//   POST /api/location-capture { token, action: 'resolveMapLink', url } -> resolves maps.app.goo.gl
 //   POST /api/location-capture { token, latitude, longitude, accuracy, samples }
 
 const hashValue = (raw: string) => createHash('sha256').update(raw.trim()).digest('hex')
@@ -39,6 +39,18 @@ export default async function handler(request: Request): Promise<Response> {
     let body: Record<string, unknown>
     try { body = await request.json() } catch { return json({ ok: false, error: 'Invalid request body' }, 400) }
     if (!validToken(body.token)) return json({ ok: false, error: 'This capture link is not valid.' }, 400)
+
+    if (body.action === 'resolveMapLink') {
+      // Verify the capture token is active before making any outbound Google Maps redirect lookup.
+      const rows = await sql`select app.preview_location_capture(${hashValue(body.token)}) as r`
+      const preview = (rows as Array<{ r: { valid?: boolean } }>)[0]?.r
+      if (!preview?.valid) return json({ ok: false, error: 'This capture link has expired.' }, 410)
+      const url = typeof body.url === 'string' ? body.url : ''
+      const resolved = await resolveGoogleMapsLink(url)
+      if (!resolved.ok) return json({ ok: false, error: resolved.error }, resolved.status)
+      return json({ ok: true, data: resolved.data })
+    }
+
     const lat = num(body.latitude, -90, 90)
     const lng = num(body.longitude, -180, 180)
     const acc = num(body.accuracy, 0, 5000)

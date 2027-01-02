@@ -2,7 +2,7 @@
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { renderSVG } from 'uqr'
-import { CheckCircle2, Copy, ExternalLink, Layers, LoaderCircle, LocateFixed, Search, Smartphone, Square, X } from 'lucide-react'
+import { CheckCircle2, Copy, Crosshair, ExternalLink, Layers, LoaderCircle, LocateFixed, Search, Smartphone, Square, X } from 'lucide-react'
 import {
   LocationError,
   capturePreciseLocation,
@@ -162,6 +162,7 @@ export function SiteMapPicker({
   const [geocoding, setGeocoding] = useState(false)
   const [locating, setLocating] = useState(false)
   const [satellite, setSatellite] = useState(true)
+  const [aimMode, setAimMode] = useState(false)
   const [results, setResults] = useState<GeoResult[]>([])
   const [searchError, setSearchError] = useState('')
   const [pinSource, setPinSource] = useState<{ tone: 'ok' | 'warn'; label: string } | null>(null)
@@ -217,20 +218,20 @@ export function SiteMapPicker({
     }
   }
 
-  const reverseGeocode = async (lat: number, lng: number) => {
+  const reverseGeocode = async (lat: number, lng: number, force = false) => {
     const now = Date.now()
-    if (now - lastGeoAtRef.current < 1100) return
+    if (!force && now - lastGeoAtRef.current < 1100) return
     lastGeoAtRef.current = now
     setGeocoding(true)
     try {
       const res = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=16&addressdetails=1&lat=${lat}&lon=${lng}`,
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&addressdetails=1&lat=${lat}&lon=${lng}`,
         { headers: { 'Accept-Language': 'en' } },
       )
       if (!res.ok) return
       const data = await res.json() as { display_name?: string; address?: Record<string, string> }
       const label = shortAddress(data)
-      if (label) onPickRef.current({ lat, lng, address: label })
+      onPickRef.current({ lat, lng, address: label || '' })
     } catch {
       // Offline / rate-limited: keep coordinates cleanly.
     } finally {
@@ -245,7 +246,8 @@ export function SiteMapPicker({
     ensurePinAndCircle(lat, lng)
     if (opts?.source) setPinSource(opts.source)
     skipNextPanRef.current = true
-    onPickRef.current({ lat, lng, ...(opts?.address ? { address: opts.address } : {}) })
+    // Always clear any stale address from a previous pin immediately before reverse-geocoding the new coordinate.
+    onPickRef.current({ lat, lng, address: opts?.address ?? '' })
     if (map) {
       if (opts?.zoom) {
         map.setView([lat, lng], Math.max(map.getZoom(), opts.zoom), { animate: true })
@@ -253,7 +255,7 @@ export function SiteMapPicker({
         map.panTo([lat, lng], { animate: true })
       }
     }
-    if (!opts?.address && !opts?.skipReverse) void reverseGeocode(lat, lng)
+    if (!opts?.address && !opts?.skipReverse) void reverseGeocode(lat, lng, true)
   }
 
   const mountBaseLayers = (map: L.Map, isSat: boolean) => {
@@ -722,9 +724,34 @@ export function SiteMapPicker({
             <LocateFixed size={15} /> {desktop ? 'This computer' : 'My GPS'}
           </button>
         )}
-        <button type="button" className="wk-btn wk-ghost" onClick={() => setSatellite(s => !s)} title="Toggle Satellite view">
+        <button type="button" className="wk-btn wk-ghost" onClick={() => setSatellite(s => !s)} title="Toggle Street roads / Satellite view">
           <Layers size={15} /> {satellite ? 'Street' : 'Satellite'}
         </button>
+        {aimMode ? (
+          <button
+            type="button"
+            className="wk-btn"
+            onClick={() => {
+              const c = mapRef.current?.getCenter()
+              setAimMode(false)
+              if (c) applyPin(c.lat, c.lng, { source: { tone: 'ok', label: 'Pinned at crosshair center!' } })
+            }}
+          >
+            <Crosshair size={15} /> Lock pin here
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="wk-btn wk-ghost"
+            onClick={() => {
+              stopWatch()
+              setAimMode(true)
+              setPinSource({ tone: 'ok', label: 'Slide & zoom the map so your house in front of the road sits under the center crosshair, then click Lock pin here.' })
+            }}
+          >
+            <Crosshair size={15} /> Aim crosshair
+          </button>
+        )}
       </div>
 
       {handoff && handoffState !== 'idle' && (
@@ -808,7 +835,15 @@ export function SiteMapPicker({
         </p>
       )}
 
-      <div ref={containerRef} className="map-canvas" />
+      <div className="map-canvas-wrap">
+        <div ref={containerRef} className="map-canvas" />
+        {aimMode && (
+          <div className="map-crosshair" aria-hidden="true">
+            <span className="map-crosshair-pin" />
+            <span className="map-crosshair-dot" />
+          </div>
+        )}
+      </div>
 
       <div className="map-confirm-bar">
         {hasCoords ? (

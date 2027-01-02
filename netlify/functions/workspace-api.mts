@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto'
 import { neon } from '@neondatabase/serverless'
 import { getAccessConfigError, getConfig, json, verifyIdentity, type VerifiedIdentity } from '../lib/auth.mts'
+import { resolveGoogleMapsLink } from '../lib/maps-link.mts'
 
 // One narrow endpoint for every role page. The browser names an ACTION from a fixed list; the
 // database command behind it checks the caller's role. The browser never sends a role or a user id.
@@ -333,134 +334,14 @@ export default async function handler(request: Request): Promise<Response> {
 
     // Special action: SSRF-safe resolver for Google Maps share short-links (e.g. https://maps.app.goo.gl/...).
     if (action === 'resolveMapLink') {
-      const raw = typeof params.url === 'string' ? params.url.trim() : ''
-      if (raw.length < 10 || raw.length > 2048) {
-        return json({ ok: false, error: 'Paste a valid Google Maps link.' }, 400)
-      }
-      const isAllowedMapsHost = (host: string, pathname: string): boolean => {
-        const h = host.toLowerCase()
-        if (h === 'maps.app.goo.gl') return true
-        if (h === 'goo.gl') return pathname.startsWith('/maps')
-        if (h === 'maps.google.com' || h === 'maps.google.com.ng') return true
-        if (h === 'google.com' || h === 'www.google.com' || h === 'google.com.ng' || h === 'www.google.com.ng') {
-          return pathname.startsWith('/maps') || pathname === '/maps'
-        }
-        return false
-      }
-      const parseMapsUrlCoords = (u: string): { lat: number; lng: number } | null => {
-        let decoded = u
-        try { decoded = decodeURIComponent(u) } catch { /* keep raw */ }
-        const ok = (lat: number, lng: number) =>
-          Number.isFinite(lat) && Number.isFinite(lng) &&
-          Math.abs(lat) <= 90 && Math.abs(lng) <= 180 &&
-          !(Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001)
-        // 1. Exact pin marker (!3dLAT!4dLNG)
-        const pin3d = decoded.match(/!3d(-?\d{1,2}\.\d{3,})!4d(-?\d{1,3}\.\d{3,})/)
-        if (pin3d) {
-          const lat = Number(pin3d[1]), lng = Number(pin3d[2])
-          if (ok(lat, lng)) return { lat, lng }
-        }
-        // 2. Explicit query/center/ll/destination/markers parameter
-        const qp = decoded.match(/[?&](?:q|query|ll|center|destination|markers)=(?:loc:|color:[a-z]+\|)?(-?\d{1,2}\.\d{3,})[,\s+|]+(-?\d{1,3}\.\d{3,})/)
-        if (qp) {
-          const lat = Number(qp[1]), lng = Number(qp[2])
-          if (ok(lat, lng)) return { lat, lng }
-        }
-        // 3. /maps/search/lat,lng or /maps/place/lat,lng
-        const pathCoord = decoded.match(/\/maps\/(?:search|place)\/(-?\d{1,2}\.\d{3,})[,\s+|]+(-?\d{1,3}\.\d{3,})/)
-        if (pathCoord) {
-          const lat = Number(pathCoord[1]), lng = Number(pathCoord[2])
-          if (ok(lat, lng)) return { lat, lng }
-        }
-        // 4. Viewport @lat,lng
-        const at = decoded.match(/@(-?\d{1,2}\.\d{3,}),(-?\d{1,3}\.\d{3,})/)
-        if (at) {
-          const lat = Number(at[1]), lng = Number(at[2])
-          if (ok(lat, lng)) return { lat, lng }
-        }
-        return null
-      }
-      const extractPlusCode = (u: string): string | null => {
-        let decoded = u
-        try { decoded = decodeURIComponent(u) } catch { /* keep raw */ }
-        const m = decoded.match(/\b([23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,5})\b/i)
-        return m ? m[1].toUpperCase() : null
-      }
-
-      let current: URL
-      try { current = new URL(raw) } catch { return json({ ok: false, error: 'Invalid link format.' }, 400) }
-      if (current.protocol !== 'https:' || current.username || current.password || current.port || !isAllowedMapsHost(current.hostname, current.pathname)) {
-        return json({ ok: false, error: 'Only Google Maps links (maps.app.goo.gl or google.com/maps) are supported.' }, 400)
-      }
-
-      // Verify caller belongs to this organization before making an outbound Google Maps lookup.
+      const raw = typeof params.url === 'string' ? params.url : ''
       await sql.transaction([
         sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
         sql`select app.org_overview(${organizationId}::uuid) as r`,
       ])
-
-      const quick = parseMapsUrlCoords(current.href)
-      if (quick) {
-        return json({ ok: true, data: { ...quick, url: current.href, plusCode: extractPlusCode(current.href) } })
-      }
-
-      try {
-        let hops = 0
-        while (hops < 5) {
-          hops += 1
-          const res = await fetch(current.href, {
-            method: 'GET',
-            redirect: 'manual',
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (compatible; Registafy/1.0)',
-              'Accept': 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
-            },
-            signal: AbortSignal.timeout(6000),
-          })
-          const loc = res.headers.get('location')
-          if (loc && res.status >= 300 && res.status < 400) {
-            const next = new URL(loc, current.href)
-            if (next.protocol !== 'https:' || next.username || next.password || next.port || !isAllowedMapsHost(next.hostname, next.pathname)) {
-              return json({ ok: false, error: 'That link redirected outside Google Maps.' }, 400)
-            }
-            const found = parseMapsUrlCoords(next.href)
-            if (found) {
-              return json({ ok: true, data: { ...found, url: next.href, plusCode: extractPlusCode(next.href) } })
-            }
-            current = next
-            continue
-          }
-          // Reached final Google Maps page without coords in URL — check small HTML slice (og:image center=, staticmap, etc.).
-          const reader = res.body?.getReader()
-          let html = ''
-          if (reader) {
-            const decoder = new TextDecoder()
-            while (html.length < 180_000) {
-              const { value, done } = await reader.read()
-              if (done) break
-              html += decoder.decode(value, { stream: true })
-            }
-            await reader.cancel().catch(() => undefined)
-          }
-          const ogCenter = html.match(/center=(-?\d{1,2}\.\d{3,})(?:%2C|,)(-?\d{1,3}\.\d{3,})/)
-            || html.match(/!3d(-?\d{1,2}\.\d{3,})!4d(-?\d{1,3}\.\d{3,})/)
-            || html.match(/\[null,null,(-?\d{1,2}\.\d{4,}),(-?\d{1,3}\.\d{4,})\]/)
-          if (ogCenter) {
-            const lat = Number(ogCenter[1]), lng = Number(ogCenter[2])
-            if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001)) {
-              return json({ ok: true, data: { lat, lng, url: current.href, plusCode: extractPlusCode(current.href) || extractPlusCode(html) } })
-            }
-          }
-          const code = extractPlusCode(current.href) || extractPlusCode(html)
-          if (code) {
-            return json({ ok: true, data: { lat: null, lng: null, url: current.href, plusCode: code } })
-          }
-          break
-        }
-        return json({ ok: false, error: 'Could not find coordinates inside that Google Maps link. Try copying the Plus Code or lat, lng.' }, 422)
-      } catch {
-        return json({ ok: false, error: 'Could not open that Google Maps link right now. Please try again.' }, 502)
-      }
+      const resolved = await resolveGoogleMapsLink(raw)
+      if (!resolved.ok) return json({ ok: false, error: resolved.error }, resolved.status)
+      return json({ ok: true, data: resolved.data })
     }
 
     // Special actions that also return a one-time hashed invite link.

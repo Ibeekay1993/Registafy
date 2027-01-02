@@ -894,7 +894,7 @@ function Sites({ ctx }: { ctx: Ctx }) {
                   ...prev,
                   latitude: lat.toFixed(6),
                   longitude: lng.toFixed(6),
-                  ...(address ? { address: address.slice(0, 200) } : {}),
+                  ...(address !== undefined ? { address: address.slice(0, 200) } : {}),
                 }))}
               />
             </Suspense>
