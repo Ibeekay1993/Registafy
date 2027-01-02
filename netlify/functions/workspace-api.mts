@@ -448,6 +448,7 @@ const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> 
   cancelEarlyLeave: (sql, o, p) => sql`select app.cancel_early_leave(${o}::uuid, ${uuid(p.requestId)}::uuid) as r`,
   audit: (sql, o, p) => sql`select app.list_audit(${o}::uuid, ${int(p.limit ?? 50, 1, 200)}) as r`,
   myToday: (sql, o) => sql`select app.my_today(${o}::uuid) as r`,
+  checkMyLocation: (sql, o, p) => sql`select app.check_my_location(${o}::uuid, ${dec(p.latitude, -90, 90)}::numeric, ${dec(p.longitude, -180, 180)}::numeric, ${dec(p.accuracyM, 0.1, 100000)}::numeric) as r`,
   myUpcoming: (sql, o) => sql`select app.my_upcoming_shifts(${o}::uuid, 14) as r`,
   myAttendance: (sql, o) => sql`select app.my_attendance(${o}::uuid, 30) as r`,
   myFaceProfile: (sql, o) => sql`select app.get_my_face_profile(${o}::uuid) as r`,

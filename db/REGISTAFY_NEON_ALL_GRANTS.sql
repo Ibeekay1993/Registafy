@@ -250,3 +250,10 @@ do $$ declare f text; begin
   loop execute format('grant execute on function %s to registafy_runtime', f); end loop;
 end $$;
 
+
+-- ============================================================
+-- db/migrations/202612210044_runtime_grants_v18.sql
+-- ============================================================
+-- REGISTAFY runtime grants v18: EXECUTE-only access for app.check_my_location.
+grant execute on function app.check_my_location(uuid, numeric, numeric, numeric) to registafy_runtime;
+

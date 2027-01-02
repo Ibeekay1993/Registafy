@@ -1,4 +1,4 @@
-import { FormEvent, ReactNode, Suspense, lazy, useCallback, useEffect, useState } from 'react'
+import { FormEvent, ReactNode, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import {
   CalendarDays,
   Camera,
@@ -131,10 +131,18 @@ async function api<T = Row>(ctx: Ctx, action: string, params: Row = {}): Promise
 const swrCache = new Map<string, unknown>()
 const cacheKey = (org: string, action: string, key: string) => `${org}:${action}:${key}`
 
+const LIVE_EVENT = 'registafy:refresh'
+function broadcastRefresh(org: string) {
+  try {
+    window.dispatchEvent(new CustomEvent(LIVE_EVENT, { detail: { org } }))
+  } catch { /* ignore */ }
+}
+
 function clearOrgCache(org: string) {
   for (const k of swrCache.keys()) {
     if (k.startsWith(`${org}:`)) swrCache.delete(k)
   }
+  broadcastRefresh(org)
 }
 
 function csvCell(v: unknown): string {
@@ -157,28 +165,68 @@ function downloadCsv(filename: string, headers: string[], rows: unknown[][]) {
   URL.revokeObjectURL(url)
 }
 
-function useLoad<T = Row>(ctx: Ctx, action: string, params: Row = {}) {
+function useLoad<T = Row>(ctx: Ctx, action: string, params: Row = {}, liveMs = 12_000) {
   const key = JSON.stringify(params)
   const ck = cacheKey(ctx.organizationId, action, key)
   const [data, setData] = useState<T | null>(() => (swrCache.has(ck) ? (swrCache.get(ck) as T) : null))
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(() => !swrCache.has(ck))
-  const reload = useCallback(async () => {
-    if (!ctx.token) return
-    if (!swrCache.has(ck)) setLoading(true)
-    setError('')
+  const lastJsonRef = useRef<string>(swrCache.has(ck) ? JSON.stringify(swrCache.get(ck)) : '')
+  const inFlightRef = useRef(false)
+
+  const reload = useCallback(async (silent = false) => {
+    if (!ctx.token || inFlightRef.current) return
+    inFlightRef.current = true
+    if (!silent && !swrCache.has(ck)) setLoading(true)
+    if (!silent) setError('')
     try {
       const fresh = await api<T>(ctx, action, JSON.parse(key))
+      const serialized = JSON.stringify(fresh)
       swrCache.set(ck, fresh)
-      setData(fresh)
+      if (serialized !== lastJsonRef.current) {
+        lastJsonRef.current = serialized
+        setData(fresh)
+      }
+      if (silent) setError('')
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load')
+      if (!silent) setError(e instanceof Error ? e.message : 'Could not load')
     } finally {
-      setLoading(false)
+      inFlightRef.current = false
+      if (!silent) setLoading(false)
     }
   }, [ctx.token, ctx.organizationId, ctx.role, action, key, ck])
-  useEffect(() => { void reload() }, [reload])
-  return { data, error, loading, reload }
+
+  useEffect(() => { void reload(false) }, [reload])
+
+  // Real-time background sync: refreshes quietly while visible, on tab return, reconnect, and after mutations.
+  useEffect(() => {
+    if (!ctx.token || liveMs <= 0) return
+    const tick = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void reload(true)
+      }
+    }
+    const timer = window.setInterval(tick, liveMs)
+    const onVisible = () => { if (document.visibilityState === 'visible') void reload(true) }
+    const onOnline = () => void reload(true)
+    const onBroadcast = (e: Event) => {
+      const detail = (e as CustomEvent<{ org?: string }>).detail
+      if (!detail?.org || detail.org === ctx.organizationId) void reload(true)
+    }
+    window.addEventListener('focus', tick)
+    window.addEventListener('online', onOnline)
+    window.addEventListener(LIVE_EVENT, onBroadcast)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', tick)
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener(LIVE_EVENT, onBroadcast)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [ctx.token, ctx.organizationId, liveMs, reload])
+
+  return { data, error, loading, reload: () => reload(false) }
 }
 
 const fmt = (iso?: string) => iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''
@@ -2339,7 +2387,18 @@ function Today({ ctx }: { ctx: Ctx; go: (p: PageId) => void }) {
   const policy = useLoad<{ proof_policy: 'off' | 'any' | 'biometric'; require_site_geofence: boolean; block_shared_browser: boolean; has_default_site: boolean }>(ctx, 'checkinPolicy')
   const [bioCount, setBioCount] = useState<number | null>(null)
   const [bioSupported, setBioSupported] = useState(false)
-  const [stage, setStage] = useState<'ready' | 'verify' | 'processing' | 'result'>('ready')
+  const [stage, setStage] = useState<'ready' | 'locating' | 'location_blocked' | 'verify' | 'processing' | 'result'>('ready')
+  const [locCheck, setLocCheck] = useState<{
+    lat: number
+    lng: number
+    accuracy: number
+    latestTimestamp: number
+    siteName: string | null
+    message: string
+    boundaryUncertain?: boolean
+    hasSite?: boolean
+  } | null>(null)
+  const [locBlockMsg, setLocBlockMsg] = useState('')
   const [showCamera, setShowCamera] = useState(false)
   const [bioBusy, setBioBusy] = useState(false)
   const [stageErr, setStageErr] = useState('')
@@ -2360,23 +2419,94 @@ function Today({ ctx }: { ctx: Ctx; go: (p: PageId) => void }) {
   const needsPasskey = Boolean(bioCount === 0 && bioSupported)
   const kycIncomplete = needsFaceKyc || needsPasskey
 
+  // STEP 1: Confirm physical location against server geofence BEFORE allowing face or passkey verification.
+  const verifyLocationFirst = async () => {
+    setStage('locating')
+    setStageErr('')
+    setLocBlockMsg('')
+    setLocCheck(null)
+    try {
+      if (!navigator.onLine) throw new Error('You are offline. Connect to confirm your location.')
+      const fix = await capturePreciseLocation({
+        minMs: 2500,
+        maxMs: 12000,
+        targetAccuracy: 20,
+      }).catch(() => {
+        throw new Error('Location access is required. Allow location permission and retry.')
+      })
+
+      const check = await api<{
+        allowed?: boolean
+        has_site?: boolean
+        code?: string
+        site_name?: string | null
+        message?: string
+        boundary_uncertain?: boolean
+      }>(ctx, 'checkMyLocation', {
+        latitude: fix.lat,
+        longitude: fix.lng,
+        accuracyM: fix.accuracy,
+      })
+
+      if (!check?.allowed) {
+        setLocBlockMsg(check?.message || 'You are outside the registered workplace location.')
+        setStage('location_blocked')
+        return
+      }
+
+      const confirmed = {
+        lat: fix.lat,
+        lng: fix.lng,
+        accuracy: fix.accuracy,
+        latestTimestamp: fix.latestTimestamp,
+        siteName: check.site_name ?? null,
+        message: check.message || 'Location confirmed.',
+        boundaryUncertain: check.boundary_uncertain === true,
+        hasSite: check.has_site === true,
+      }
+      setLocCheck(confirmed)
+
+      if (proofMode === 'off') {
+        await submitAttendance({ mode: 'passkey', verifiedLoc: confirmed })
+      } else {
+        setStage('verify')
+      }
+    } catch (e) {
+      setLocBlockMsg(e instanceof Error ? e.message : 'Could not confirm your location.')
+      setStage('location_blocked')
+    }
+  }
+
   const submitAttendance = async (proof: {
     bioVer?: { verificationId: string; deviceLabel: string } | null
     face?: FaceCaptureResult | null
     mode: 'face' | 'passkey'
+    verifiedLoc?: typeof locCheck
   }) => {
     setStage('processing')
     setStageErr('')
     setResult(null)
     try {
       if (!navigator.onLine) throw new Error('You are offline. Nothing was recorded.')
-      const fix = await capturePreciseLocation({
-        minMs: 2500,
-        maxMs: 12000,
-        targetAccuracy: 20,
-      }).catch(() => {
-        throw new Error('Allow location access to clock in.')
-      })
+      // Reuse the Step-1 confirmed fix if fresh (< 60s old), otherwise re-sample.
+      let fix = proof.verifiedLoc ?? locCheck
+      if (!fix || Date.now() - fix.latestTimestamp > 60_000) {
+        const fresh = await capturePreciseLocation({
+          minMs: 2500,
+          maxMs: 12000,
+          targetAccuracy: 20,
+        }).catch(() => {
+          throw new Error('Allow location access to clock in.')
+        })
+        fix = {
+          lat: fresh.lat,
+          lng: fresh.lng,
+          accuracy: fresh.accuracy,
+          latestTimestamp: fresh.latestTimestamp,
+          siteName: fix?.siteName ?? null,
+          message: 'Location refreshed.',
+        }
+      }
 
       const sendReq = (tok: string) => fetch('/api/attendance-event', {
         method: 'POST',
@@ -2534,18 +2664,42 @@ function Today({ ctx }: { ctx: Ctx; go: (p: PageId) => void }) {
             className="wk-btn wk-clock-btn"
             style={{ width: '100%', padding: '16px 20px', fontSize: 16 }}
             disabled={!data.shift || siteBlocked}
-            onClick={() => {
-              setStageErr('')
-              if (proofMode === 'off') {
-                void submitAttendance({ mode: 'passkey' })
-              } else {
-                setStage('verify')
-              }
-            }}
+            onClick={() => void verifyLocationFirst()}
           >
             <ShieldCheck size={19} />
             {eventType === 'clock_in' ? 'Clock in' : 'Clock out'}
           </button>
+        </section>
+      )}
+
+      {stage === 'locating' && (
+        <section className="wk-card" style={{ textAlign: 'center', padding: '44px 24px', display: 'grid', gap: 12, placeItems: 'center' }}>
+          <LoaderCircle size={28} className="spin" />
+          <span className="wk-sub">Step 1 of 3</span>
+          <h2 style={{ margin: 0, fontSize: 19 }}>Confirming your location…</h2>
+          <span className="wk-hint" style={{ margin: 0 }}>Checking that you are inside your assigned workplace boundary</span>
+        </section>
+      )}
+
+      {stage === 'location_blocked' && (
+        <section className="wk-card" style={{ padding: '28px 24px', display: 'grid', gap: 16 }}>
+          <div className="wk-check-card wk-check-bad" role="alert" style={{ margin: 0 }}>
+            <div className="wk-check-head">
+              <MapPin size={22} />
+              <div>
+                <b style={{ fontSize: 16 }}>Location check failed</b>
+                <p>{locBlockMsg}</p>
+              </div>
+            </div>
+          </div>
+          <div className="wk-btn-row" style={{ justifyContent: 'stretch' }}>
+            <button type="button" className="wk-btn" style={{ flex: 1 }} onClick={() => void verifyLocationFirst()}>
+              Retry location
+            </button>
+            <button type="button" className="wk-btn wk-ghost" onClick={() => setStage('ready')}>
+              Back
+            </button>
+          </div>
         </section>
       )}
 
@@ -2558,6 +2712,14 @@ function Today({ ctx }: { ctx: Ctx; go: (p: PageId) => void }) {
             </div>
             <button type="button" className="wk-btn wk-ghost wk-small" onClick={() => setStage('ready')}>Back</button>
           </div>
+
+          {locCheck && (
+            <div className={`wk-msg ${locCheck.boundaryUncertain ? 'wk-msg-warn' : 'wk-msg-ok'}`} role="status" style={{ margin: 0 }}>
+              <CheckCircle2 size={14} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+              {locCheck.siteName ? `${locCheck.siteName} · ` : ''}
+              {locCheck.message} ({formatAccuracy(locCheck.accuracy)})
+            </div>
+          )}
 
           <div style={{ display: 'grid', gap: 10 }}>
             {proofMode !== 'biometric' && (
@@ -2827,9 +2989,21 @@ export function WorkspaceApp({
 
   useEffect(() => {
     if (!token) return
-    void api<Array<{ id: string; old_role: string; new_role: string }>>(ctx, 'myRoleNotifications')
-      .then(list => { if (Array.isArray(list)) setRoleAlerts(list) })
-      .catch(() => undefined)
+    const pull = () => {
+      if (document.visibilityState !== 'visible') return
+      void api<Array<{ id: string; old_role: string; new_role: string }>>(ctx, 'myRoleNotifications')
+        .then(list => { if (Array.isArray(list)) setRoleAlerts(list) })
+        .catch(() => undefined)
+    }
+    pull()
+    const timer = window.setInterval(pull, 20_000)
+    window.addEventListener('focus', pull)
+    document.addEventListener('visibilitychange', pull)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', pull)
+      document.removeEventListener('visibilitychange', pull)
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, organizationId])
 
