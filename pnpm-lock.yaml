@@ -52,6 +52,9 @@ importers:
       '@neon/auth':
         specifier: ^0.9.0
         version: 0.9.0(kysely@0.29.10)(nanostores@1.5.5)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      '@vladmandic/face-api':
+        specifier: 1.7.15
+        version: 1.7.15
       leaflet:
         specifier: ^1.9.4
         version: 1.9.4
@@ -633,6 +636,10 @@ packages:
     engines: {node: ^14.18.0 || >=16.0.0}
     peerDependencies:
       vite: ^4.2.0 || ^5.0.0 || ^6.0.0 || ^7.0.0
+
+  '@vladmandic/face-api@1.7.15':
+    resolution: {integrity: sha512-WDMmK3CfNLo8jylWqMoQgf4nIst3M0fzx1dnac96wv/dvMTN4DxC/Pq1DGtduDk1lktCamQ3MIDXFnvrdHTXDw==}
+    engines: {node: '>=14.0.0'}
 
   baseline-browser-mapping@2.11.46:
     resolution: {integrity: sha512-Jk24mGVzPSBapc3c6BQYCfVl0utM/TSF2m45rv7N751py9N6Xyfu+gDyAXEUxxREstjLmpCgHq4ucYuQaP9BQQ==}
@@ -1396,6 +1403,8 @@ snapshots:
       vite: 6.4.6
     transitivePeerDependencies:
       - supports-color
+
+  '@vladmandic/face-api@1.7.15': {}
 
   baseline-browser-mapping@2.11.46: {}
 

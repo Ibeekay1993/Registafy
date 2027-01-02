@@ -247,13 +247,11 @@ export default async function handler(request: Request): Promise<Response> {
     }
 
     if (action === 'revoke') {
-      const credentialUuid = typeof body.credentialUuid === 'string' ? body.credentialUuid : ''
-      if (!UUID.test(credentialUuid)) return json({ ok: false, error: 'Invalid credential id.' }, 400)
-      await sql.transaction([
-        sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
-        sql`select app.revoke_my_biometric(${credentialUuid}::uuid)`,
-      ])
-      return json({ ok: true })
+      return json({
+        ok: false,
+        code: 'BIOMETRIC_LOCKED',
+        error: 'Enrolled passkeys are locked. Submit a biometric reset request for admin approval.',
+      }, 403)
     }
 
     if (action === 'registerOptions') {

@@ -257,8 +257,8 @@ function PrivacyPage() {
               <p>Site coordinates are stored when an admin configures a workplace boundary. Employee coordinates are requested only when clocking in or out — never in the background.</p>
             </div>
             <div>
-              <b>Face &amp; camera photos</b>
-              <p>Optional reference face photos are stored as compact JPEGs with your consent for visual profile checks and can be removed anytime in Biometrics. Attendance check-in captures currently store only a SHA-256 hash — automated face matching and liveness detection are not active yet.</p>
+              <b>Face &amp; camera verification</b>
+              <p>During onboarding, Registafy stores a locked reference JPEG and a 128-number mathematical face template locally on our database for one-to-one check-in verification (blink, smile, or look up). Raw reference photos are hidden from employees and cannot be self-deleted; resets require admin approval. Automated checks run in your browser at zero third-party cost — advanced injection-attack detection (server PAD) is planned for a future phase.</p>
             </div>
             <div>
               <b>Cross-border processing</b>
@@ -1602,11 +1602,24 @@ function DashboardPage() {
     finally { setBusy(false) }
   }
 
+  const getFreshToken = async (): Promise<string | null> => {
+    if (!authClient) return null
+    try {
+      const res = await authClient.getSession({ forceFetch: true })
+      const fresh = res.data?.session?.access_token ?? null
+      if (fresh) setToken(fresh)
+      return fresh
+    } catch {
+      return await getAccessToken()
+    }
+  }
+
   if (status === 'allowed' && membership) {
     return (
       <Suspense fallback={<FullPageLoader label="Opening Registafy" />}>
         <WorkspaceApp
           token={token}
+          getFreshToken={getFreshToken}
           organizationId={membership.organization_id}
           orgSlug={membership.slug}
           role={membership.member_role as Role}

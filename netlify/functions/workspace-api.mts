@@ -220,18 +220,98 @@ async function trySendInviteEmail(input: {
   return false
 }
 
+async function trySendRoleChangedEmail(input: {
+  to: string
+  orgName: string
+  oldRole: string
+  newRole: string
+  origin: string
+}): Promise<boolean> {
+  const fromEmail = process.env.REGISTAFY_MAIL_FROM?.trim() || ''
+  if (!fromEmail) return false
+  const fmtRole = (r: string) => {
+    const s = r.replace(/_/g, ' ')
+    return s.charAt(0).toUpperCase() + s.slice(1)
+  }
+  const orgLabel = input.orgName.trim() || 'your organisation'
+  const newLabel = fmtRole(input.newRole)
+  const oldLabel = fmtRole(input.oldRole)
+  const dashUrl = `${input.origin.replace(/\/+$/, '')}/workspace`
+  const logoUrl = `${input.origin.replace(/\/+$/, '')}/icon-192.png`
+  const subject = `Your role at ${orgLabel} is now ${newLabel}`
+  const textBody = `Hello,\n\nYour role in ${orgLabel} on Registafy has been updated from ${oldLabel} to ${newLabel}.\n\nOpen your dashboard to view your updated access:\n${dashUrl}\n\nIf you weren't expecting this change, contact your organisation owner.`
+  const htmlBody = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f4f6f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;color:#0f172a">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#f4f6f9;padding:32px 16px">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:520px;background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden">
+        <tr><td style="padding:22px 32px;border-bottom:1px solid #eef2f6">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td valign="middle" width="36"><img src="${escapeHtml(logoUrl)}" width="28" height="28" alt="Registafy" style="display:block;border-radius:7px;border:0"></td>
+            <td valign="middle" style="font-size:17px;font-weight:700;color:#0f172a">Registafy</td>
+            <td valign="middle" align="right"><span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#ecfdf5;color:#047857;font-size:11px;font-weight:600">Role update</span></td>
+          </tr></table>
+        </td></tr>
+        <tr><td style="padding:28px 32px">
+          <h1 style="margin:0 0 12px;font-size:21px;line-height:1.3;font-weight:700;color:#0f172a">Your role is now ${escapeHtml(newLabel)}</h1>
+          <p style="margin:0 0 18px;font-size:15px;line-height:1.55;color:#334155">Your access in <strong>${escapeHtml(orgLabel)}</strong> was updated from <strong>${escapeHtml(oldLabel)}</strong> to <strong>${escapeHtml(newLabel)}</strong>.</p>
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
+            <td align="center" style="border-radius:8px;background:#2563eb">
+              <a href="${escapeHtml(dashUrl)}" style="display:block;padding:13px 24px;font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:8px">Open dashboard &rarr;</a>
+            </td>
+          </tr></table>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body></html>`
+  const brevoKey = process.env.BREVO_API_KEY?.trim()
+  if (brevoKey) {
+    try {
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: { 'api-key': brevoKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sender: { name: 'Registafy', email: fromEmail }, to: [{ email: input.to }], subject, textContent: textBody, htmlContent: htmlBody }),
+      })
+      return res.ok
+    } catch { return false }
+  }
+  const resendKey = process.env.RESEND_API_KEY?.trim() || process.env.registafy_key?.trim()
+  if (resendKey) {
+    try {
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${resendKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: `Registafy <${fromEmail}>`, to: [input.to], subject, text: textBody, html: htmlBody }),
+      })
+      return res.ok
+    } catch { return false }
+  }
+  return false
+}
+
 type Sql = ReturnType<typeof neon>
 const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> = {
   overview: (sql, o) => sql`select app.org_overview(${o}::uuid) as r`,
   startTrial: (sql, o) => sql`select app.start_trial(${o}::uuid) as r`,
   activateOrganization: (sql, o) => sql`select app.activate_organization(${o}::uuid) as r`,
   members: (sql, o) => sql`select app.list_members(${o}::uuid) as r`,
+  myRoleNotifications: (sql, o) => sql`select app.get_my_role_notifications(${o}::uuid) as r`,
+  dismissRoleNotification: (sql, o, p) => sql`select app.dismiss_role_notification(${o}::uuid, ${uuid(p.notificationId)}::uuid) as r`,
   revokeInvitation: (sql, o, p) => sql`select app.revoke_invitation(${o}::uuid, ${uuid(p.invitationId)}::uuid) as r`,
   markInviteSent: (sql, o, p) => sql`select app.mark_invite_sent(${o}::uuid, ${text(p.kind, 6, 10)}, ${uuid(p.targetId)}::uuid, ${text(p.via, 4, 10)}) as r`,
   employees: (sql, o) => sql`select app.list_employees(${o}::uuid) as r`,
   updateEmployeeStatus: (sql, o, p) => sql`select app.update_employee_status(${o}::uuid, ${uuid(p.employeeId)}::uuid, ${text(p.status, 3, 20)}, ${optText(p.reason, 500)}) as r`,
+  updateEmployeeSite: (sql, o, p) => sql`select app.update_employee_site(${o}::uuid, ${uuid(p.employeeId)}::uuid, ${p.siteId ? uuid(p.siteId) : null}::uuid) as r`,
   devices: (sql, o) => sql`select app.list_devices(${o}::uuid) as r`,
+  sharedDeviceAlerts: (sql, o) => sql`select app.list_shared_device_alerts(${o}::uuid) as r`,
   revokeDevice: (sql, o, p) => sql`select app.revoke_device(${o}::uuid, ${uuid(p.deviceId)}::uuid, ${text(p.reason, 3, 500)}) as r`,
+  requestBiometricReset: (sql, o, p) => sql`select app.request_biometric_reset(${o}::uuid, ${text(p.kind, 4, 10)}, ${text(p.reason, 5, 500)}) as r`,
+  biometricResetRequests: (sql, o) => sql`select app.list_biometric_reset_requests(${o}::uuid) as r`,
+  decideBiometricReset: (sql, o, p) => sql`select app.decide_biometric_reset_request(${o}::uuid, ${uuid(p.requestId)}::uuid, ${p.approve === true}, ${optText(p.note, 500)}) as r`,
+  adminResetBiometrics: (sql, o, p) => sql`select app.admin_reset_employee_biometrics(${o}::uuid, ${uuid(p.employeeId)}::uuid, ${text(p.kind, 4, 10)}, ${optText(p.reason, 500) ?? 'Admin reset'}) as r`,
   sites: (sql, o) => sql`select app.list_sites(${o}::uuid) as r`,
   createSite: (sql, o, p) => {
     const allowed = ['device_gps', 'phone_handoff', 'google_maps_pin', 'google_maps_query', 'google_maps_viewport', 'plus_code', 'geocoded_search', 'manual_pin']
@@ -296,7 +376,14 @@ const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> 
     if (!dataUrl.startsWith('data:image/jpeg;base64,') || dataUrl.length < 200 || dataUrl.length > 80000) throw new Error('bad')
     if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('bad')
     if (p.consent !== true) throw new Error('bad')
-    return sql`select app.save_my_face_photo(${o}::uuid, ${dataUrl}, ${sha256}, true) as r`
+    let descriptor: number[] | null = null
+    if (Array.isArray(p.descriptor)) {
+      if (p.descriptor.length !== 128 || !p.descriptor.every(v => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 10)) {
+        throw new Error('bad')
+      }
+      descriptor = p.descriptor.map(v => Number(v))
+    }
+    return sql`select app.save_my_face_photo(${o}::uuid, ${dataUrl}, ${sha256}, true, ${descriptor}::double precision[]) as r`
   },
   deleteMyFacePhoto: (sql, o) => sql`select app.delete_my_face_photo(${o}::uuid) as r`,
   employeeFaceStatus: (sql, o) => sql`select app.list_employee_face_status(${o}::uuid) as r`,
@@ -361,9 +448,38 @@ export default async function handler(request: Request): Promise<Response> {
       return json({ ok: true, data: resolved.data })
     }
 
+    // Special action: change an existing member's role + send email + in-app notification banner.
+    if (action === 'changeMemberRole') {
+      let membershipId: string
+      let newRole: string
+      try {
+        membershipId = uuid(params.membershipId)
+        newRole = text(params.newRole, 3, 20)
+      } catch {
+        return json({ ok: false, error: 'Invalid role change request.' }, 400)
+      }
+      const result = await sql.transaction([
+        sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+        sql`select app.change_member_role(${organizationId}::uuid, ${membershipId}::uuid, ${newRole}) as r`,
+      ])
+      const meta = (result[1] as Array<{ r: { email?: string; old_role?: string; new_role?: string; changed?: boolean; org_name?: string } }>)[0]?.r
+      if (!meta) return json({ ok: false, error: 'Could not update role.' }, 500)
+      let emailSent = false
+      if (meta.changed && meta.email && meta.old_role && meta.new_role) {
+        emailSent = await trySendRoleChangedEmail({
+          to: meta.email,
+          orgName: meta.org_name || 'your organisation',
+          oldRole: meta.old_role,
+          newRole: meta.new_role,
+          origin: resolveCanonicalOrigin(request),
+        })
+      }
+      return json({ ok: true, data: { ...meta, emailSent } })
+    }
+
     // Special actions that also return a one-time hashed invite link.
     if (action === 'createEmployee') {
-      let parsed: { number: string; first: string; last: string; email: string; phone: string | null; department: string | null; title: string | null }
+      let parsed: { number: string; first: string; last: string; email: string; phone: string | null; department: string | null; title: string | null; assignedSiteId: string | null }
       try {
         parsed = {
           number: text(params.number, 1, 40),
@@ -373,13 +489,14 @@ export default async function handler(request: Request): Promise<Response> {
           phone: optText(params.phone, 30),
           department: optText(params.department, 80),
           title: optText(params.title, 80),
+          assignedSiteId: params.assignedSiteId ? uuid(params.assignedSiteId) : null,
         }
       } catch {
         return json({ ok: false, error: 'Check the details you entered.' }, 400)
       }
       const created = await sql.transaction([
         sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
-        sql`select app.create_employee(${organizationId}::uuid, ${parsed.number}, ${parsed.first}, ${parsed.last}, ${parsed.email}, ${parsed.phone}, ${parsed.department}, ${parsed.title}) as id`,
+        sql`select app.create_employee(${organizationId}::uuid, ${parsed.number}, ${parsed.first}, ${parsed.last}, ${parsed.email}, ${parsed.phone}, ${parsed.department}, ${parsed.title}, ${parsed.assignedSiteId}::uuid) as id`,
       ])
       const employeeId = (created[1] as Array<{ id: string }>)[0]?.id
       if (!employeeId) return json({ ok: false, error: 'Could not add employee.' }, 500)
@@ -510,7 +627,8 @@ export default async function handler(request: Request): Promise<Response> {
       const role = meta?.role ?? (kind === 'employee' ? 'employee' : 'member')
       const ctxMeta = recipientEmail ? await getInviteEmailContext(sql, tok.hash) : {}
       const fullName = [ctxMeta.firstName, ctxMeta.lastName].filter(Boolean).join(' ') || undefined
-      const emailSent = recipientEmail
+      const shouldSendEmail = params.sendEmail !== false
+      const emailSent = shouldSendEmail && recipientEmail
         ? await trySendInviteEmail({
           to: recipientEmail,
           name: fullName,
@@ -550,7 +668,14 @@ export default async function handler(request: Request): Promise<Response> {
     const row = (result[1] as Array<{ r: unknown }>)[0]
     return json({ ok: true, data: row?.r ?? null })
   } catch (error) {
+    const msg = error instanceof Error ? error.message : ''
     const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : ''
+    if (msg.includes('FACE_LOCKED')) return json({ ok: false, error: 'Your face verification is locked. Submit a reset request for admin approval.' }, 403)
+    if (msg.includes('BIOMETRIC_LOCKED')) return json({ ok: false, error: 'Your device passkey is locked. Submit a reset request for admin approval.' }, 403)
+    if (msg.includes('RESET_ALREADY_PENDING')) return json({ ok: false, error: 'You already have a pending reset request.' }, 409)
+    if (msg.includes('CANNOT_CHANGE_OWNER')) return json({ ok: false, error: 'The organisation owner role cannot be changed.' }, 403)
+    if (msg.includes('OWNER_ONLY_ROLE')) return json({ ok: false, error: 'Only the owner can grant or change the Admin role.' }, 403)
+    if (msg.includes('CANNOT_CHANGE_SELF')) return json({ ok: false, error: 'You cannot change your own role.' }, 403)
     if (code === '42501') return json({ ok: false, error: 'Your role does not allow this.' }, 403)
     if (code === '22023' || code === '23514' || code === '22P02' || code === '23503') return json({ ok: false, error: 'Check the details you entered.' }, 400)
     if (code === '23505') return json({ ok: false, error: 'That already exists.' }, 409)

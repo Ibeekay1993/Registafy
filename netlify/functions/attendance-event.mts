@@ -54,6 +54,11 @@ export default async function handler(request: Request): Promise<Response> {
   const faceCaptureSha256 = typeof body.faceCaptureSha256 === 'string' && SHA256.test(body.faceCaptureSha256.trim())
     ? body.faceCaptureSha256.trim().toLowerCase()
     : null
+  const faceMatchScore = body.faceMatchScore == null ? null : num(body.faceMatchScore, 0, 1)
+  const livenessChallenge = typeof body.livenessChallenge === 'string' ? body.livenessChallenge.trim().slice(0, 80) : null
+  const verifiedMode = typeof body.verifiedMode === 'string' && ['face', 'passkey', 'both'].includes(body.verifiedMode)
+    ? body.verifiedMode
+    : null
   const browserToken = typeof body.browserToken === 'string' ? body.browserToken.trim() : ''
 
   if (!UUID.test(organizationId) || !UUID.test(idempotencyKey) || (deviceId !== null && !UUID.test(deviceId))
@@ -101,7 +106,8 @@ export default async function handler(request: Request): Promise<Response> {
             ${lat}::numeric, ${lng}::numeric, ${acc}::numeric, ${locAt}::timestamptz,
             ${evidence.faceOk}, ${evidence.livenessOk}, ${evidence.secondFactor}, ${evidence.integrityOk},
             ${offset}::integer, ${effectiveOffline}, ${clientAt}::timestamptz, ${effectiveSource},
-            ${biometricVerificationId}::uuid, ${faceCaptureSha256}, ${evidence.faceProvider}, ${browserHash}) as result`,
+            ${biometricVerificationId}::uuid, ${faceCaptureSha256}, ${evidence.faceProvider}, ${browserHash},
+            ${faceMatchScore}::numeric, ${livenessChallenge}, ${verifiedMode}) as result`,
     ])
     const out = (result[1] as Array<{ result: Record<string, unknown> }>)[0]?.result
     if (!out) return json({ ok: false, error: 'Attendance could not be confirmed.' }, 503)
@@ -125,7 +131,11 @@ export default async function handler(request: Request): Promise<Response> {
       return json({ ok: false, error: 'Verify your device passkey or capture a photo first.' }, 400)
     }
     if (msg.includes('SHARED_DEVICE_BLOCKED')) {
-      return json({ ok: false, error: 'Shared-device policy blocked this check-in.' }, 403)
+      return json({
+        ok: false,
+        code: 'SHARED_DEVICE_BLOCKED',
+        error: 'Same device spotted — this phone was already used by another employee today. Each worker must clock in from their own phone.',
+      }, 403)
     }
     if (code === '42501') return json({ ok: false, error: 'Not authorised to record attendance here.' }, 403)
     if (code === '22023') return json({ ok: false, error: 'Invalid attendance request fields.' }, 400)

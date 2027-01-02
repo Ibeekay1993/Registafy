@@ -23,7 +23,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { BiometricsPanel, CameraFaceCapture, FaceProfileCard, enrollBiometric, friendlyBioError, isPlatformBiometricSupported, listBiometrics, verifyBiometric } from './biometrics'
+import { BiometricsPanel, CameraFaceCapture, FaceProfileCard, friendlyBioError, isPlatformBiometricSupported, listBiometrics, verifyBiometric, type FaceCaptureResult } from './biometrics'
 import { CustomSelect } from './components/CustomSelect'
 import { InstallAppButton } from './components/InstallAppButton'
 import { SkeletonRows } from './components/LoadingState'
@@ -39,8 +39,8 @@ const SiteMapPicker = lazy(() => import('./components/SiteMapPicker').then(m => 
 
 export type Role = 'owner' | 'admin' | 'hr_manager' | 'supervisor' | 'auditor' | 'employee'
 type Row = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
-type Ctx = { token: string; organizationId: string; role: Role }
-type PageId = 'overview' | 'people' | 'sites' | 'roster' | 'review' | 'attendance' | 'leave' | 'devices' | 'audit' | 'today' | 'history' | 'security' | 'plans'
+type Ctx = { token: string; getFreshToken?: () => Promise<string | null>; organizationId: string; role: Role }
+type PageId = 'overview' | 'people' | 'sites' | 'roster' | 'review' | 'attendance' | 'leave' | 'devices' | 'audit' | 'today' | 'shifts' | 'history' | 'security' | 'plans'
 
 const NAV: Record<Role, PageId[]> = {
   owner: ['overview', 'people', 'sites', 'roster', 'review', 'attendance', 'leave', 'devices', 'audit', 'security', 'plans'],
@@ -48,7 +48,7 @@ const NAV: Record<Role, PageId[]> = {
   hr_manager: ['overview', 'people', 'sites', 'roster', 'review', 'attendance', 'leave', 'devices', 'security'],
   supervisor: ['overview', 'review', 'roster', 'attendance', 'leave', 'security'],
   auditor: ['overview', 'attendance', 'devices', 'audit', 'security'],
-  employee: ['today', 'history', 'leave', 'security'],
+  employee: ['today', 'shifts', 'history', 'leave', 'security'],
 }
 
 const LABEL: Record<PageId, [string, typeof Users]> = {
@@ -61,7 +61,8 @@ const LABEL: Record<PageId, [string, typeof Users]> = {
   leave: ['Early leave', DoorOpen],
   devices: ['Devices', Smartphone],
   audit: ['Audit log', ScrollText],
-  today: ['Today', Clock],
+  today: ['Clock in', Clock],
+  shifts: ['Shifts', CalendarDays],
   history: ['History', History],
   security: ['Biometrics', Fingerprint],
   plans: ['Plans', Sparkles],
@@ -108,13 +109,19 @@ const REASONS: Record<string, string> = {
 const reasonText = (codes: string[] = []) => codes.map(c => REASONS[c] ?? c)
 
 async function api<T = Row>(ctx: Ctx, action: string, params: Row = {}): Promise<T> {
-  const response = await fetch('/api/workspace', {
+  const send = (tok: string) => fetch('/api/workspace', {
     method: 'POST',
     credentials: 'omit',
     cache: 'no-store',
-    headers: { Authorization: `Bearer ${ctx.token}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ organizationId: ctx.organizationId, action, params }),
   })
+  let response = await send(ctx.token)
+  // Auto-refresh expired JWT once silently so buttons like Save schedule never break after idle time.
+  if (response.status === 401 && ctx.getFreshToken) {
+    const fresh = await ctx.getFreshToken()
+    if (fresh) response = await send(fresh)
+  }
   const body = await response.json().catch(() => ({})) as { ok?: boolean; error?: string; data?: T }
   if (!response.ok || !body.ok) throw new Error(body.error || 'Request failed')
   return body.data as T
@@ -494,14 +501,20 @@ function InviteLinkModal({
 function People({ ctx }: { ctx: Ctx }) {
   const emp = useLoad<Row[]>(ctx, 'employees')
   const mem = useLoad(ctx, 'members')
+  const sitesList = useLoad<Row[]>(ctx, 'sites')
   const faceStats = useLoad<Array<{ employee_id: string; enrolled: boolean; updated_at?: string }>>(ctx, 'employeeFaceStatus')
   const canManage = MANAGE_PEOPLE.includes(ctx.role)
   const canInvite = ctx.role === 'owner' || ctx.role === 'admin'
-  const statusAct = useAction(ctx, () => void emp.reload())
-  const invite = useAction(ctx, () => void mem.reload())
+  const statusAct = useAction(ctx, () => { clearOrgCache(ctx.organizationId); void emp.reload(); void mem.reload() })
+  const invite = useAction(ctx, () => { clearOrgCache(ctx.organizationId); void mem.reload() })
   const [latestInvite, setLatestInvite] = useState<ActiveInvite | null>(null)
+  const [resendPicker, setResendPicker] = useState<{ kind: 'employee' | 'member'; targetId: string; email: string; role?: string } | null>(null)
   const [facePreview, setFacePreview] = useState<{ name: string; url: string; updatedAt?: string } | null>(null)
+  const [roleDraft, setRoleDraft] = useState<Record<string, string>>({})
+  const [roleMsg, setRoleMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [roleBusy, setRoleBusy] = useState<string | null>(null)
   const faceMap = new Set((faceStats.data ?? []).filter(x => x.enrolled).map(x => x.employee_id))
+  const activeSites = (sitesList.data ?? []).filter(s => s.status === 'active')
   const viewFacePhoto = async (empId: string, empName: string) => {
     try {
       const out = await api<{ enrolled: boolean; photo_data_url?: string; updated_at?: string }>(ctx, 'employeeFacePhoto', { employeeId: empId })
@@ -512,21 +525,25 @@ function People({ ctx }: { ctx: Ctx }) {
   const [formBusy, setFormBusy] = useState(false)
   const [empMsg, setEmpMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [invMsg, setInvMsg] = useState<{ ok: boolean; text: string } | null>(null)
-  const [f, setF] = useState({ number: '', first: '', last: '', email: '', department: '', title: '' })
+  const [f, setF] = useState({ number: '', first: '', last: '', email: '', department: '', title: '', assignedSiteId: '' })
   const [inv, setInv] = useState({ email: '', role: 'supervisor' })
 
   const submitEmp = async (e: FormEvent) => {
     e.preventDefault()
     setLatestInvite(null); setEmpMsg(null); setFormBusy(true)
     try {
-      const out = await api<{ id?: string; email?: string; inviteUrl?: string | null; joinUrl?: string | null; inviteCode?: string | null; emailSent?: boolean }>(ctx, 'createEmployee', f)
+      const out = await api<{ id?: string; email?: string; inviteUrl?: string | null; joinUrl?: string | null; inviteCode?: string | null; emailSent?: boolean }>(
+        ctx,
+        'createEmployee',
+        { ...f, assignedSiteId: f.assignedSiteId || null },
+      )
       if (out?.inviteUrl && out?.id) {
         setLatestInvite({ kind: 'employee', targetId: out.id, email: out.email || f.email, url: out.inviteUrl, joinUrl: out.joinUrl, inviteCode: out.inviteCode, role: 'employee', emailSent: out.emailSent === true })
         setEmpMsg({ ok: true, text: out.emailSent ? `Employee added and invite email sent to ${out.email || f.email}.` : 'Employee added. Share the invite link or 6-digit code to activate their account.' })
       } else {
         setEmpMsg({ ok: true, text: 'Employee added.' })
       }
-      setF({ number: '', first: '', last: '', email: '', department: '', title: '' })
+      setF({ number: '', first: '', last: '', email: '', department: '', title: '', assignedSiteId: '' })
       clearOrgCache(ctx.organizationId)
       await emp.reload()
     } catch (err) {
@@ -555,23 +572,51 @@ function People({ ctx }: { ctx: Ctx }) {
       setFormBusy(false)
     }
   }
-  const regen = async (kind: 'employee' | 'member', targetId: string, fallbackEmail: string, role?: string) => {
+  const regen = async (kind: 'employee' | 'member', targetId: string, fallbackEmail: string, role?: string, sendEmail = true) => {
     setLinkBusy(targetId)
+    setResendPicker(null)
     try {
-      const out = await api<{ email?: string; inviteUrl?: string; joinUrl?: string | null; inviteCode?: string | null; role?: string; emailSent?: boolean }>(ctx, 'regenerateInvite', { kind, targetId })
+      const out = await api<{ email?: string; inviteUrl?: string; joinUrl?: string | null; inviteCode?: string | null; role?: string; emailSent?: boolean }>(
+        ctx,
+        'regenerateInvite',
+        { kind, targetId, sendEmail },
+      )
       if (out?.inviteUrl) {
         setLatestInvite({ kind, targetId, email: out.email || fallbackEmail, url: out.inviteUrl, joinUrl: out.joinUrl, inviteCode: out.inviteCode, role: out.role || role, emailSent: out.emailSent === true })
-        if (out.emailSent) {
-          clearOrgCache(ctx.organizationId)
-          if (kind === 'employee') await emp.reload()
-          else await mem.reload()
-        }
+        clearOrgCache(ctx.organizationId)
+        if (kind === 'employee') await emp.reload()
+        else await mem.reload()
       }
     } catch (err) {
       const msg = { ok: false, text: err instanceof Error ? err.message : 'Could not generate invite link' }
       if (kind === 'employee') setEmpMsg(msg); else setInvMsg(msg)
     } finally {
       setLinkBusy(null)
+    }
+  }
+  const changeRole = async (m: Row) => {
+    const newRole = roleDraft[m.id]
+    if (!newRole || newRole === m.role) return
+    setRoleBusy(m.id); setRoleMsg(null)
+    try {
+      const out = await api<{ email?: string; new_role?: string; changed?: boolean; emailSent?: boolean }>(
+        ctx,
+        'changeMemberRole',
+        { membershipId: m.id, newRole },
+      )
+      const label = ROLE_NAME[(out?.new_role || newRole) as Role] ?? newRole
+      setRoleMsg({
+        ok: true,
+        text: out?.emailSent
+          ? `${m.email} updated to ${label} · email sent & dashboard banner queued.`
+          : `${m.email} updated to ${label} · dashboard banner queued.`,
+      })
+      clearOrgCache(ctx.organizationId)
+      await mem.reload()
+    } catch (err) {
+      setRoleMsg({ ok: false, text: err instanceof Error ? err.message : 'Could not change role' })
+    } finally {
+      setRoleBusy(null)
     }
   }
   const markShared = async (via: 'copy' | 'whatsapp' | 'email') => {
@@ -588,6 +633,27 @@ function People({ ctx }: { ctx: Ctx }) {
 
   return (
     <>
+      {resendPicker && (
+        <div className="bio-modal-backdrop" role="dialog" aria-modal="true" onClick={() => setResendPicker(null)}>
+          <div className="bio-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 380 }}>
+            <div className="bio-modal-head">
+              <h3>Resend invitation</h3>
+              <button type="button" className="wk-icon-btn" onClick={() => setResendPicker(null)} aria-label="Close"><X size={16} /></button>
+            </div>
+            <p className="wk-hint" style={{ margin: 0 }}>
+              Choose how to send a fresh invite to <b>{resendPicker.email}</b>.
+            </p>
+            <div style={{ display: 'grid', gap: 8 }}>
+              <button type="button" className="wk-btn" onClick={() => void regen(resendPicker.kind, resendPicker.targetId, resendPicker.email, resendPicker.role, true)}>
+                Send by email
+              </button>
+              <button type="button" className="wk-btn wk-ghost" onClick={() => void regen(resendPicker.kind, resendPicker.targetId, resendPicker.email, resendPicker.role, false)}>
+                Share on WhatsApp / copy link
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {latestInvite && (
         <InviteLinkModal
           invite={latestInvite}
@@ -602,9 +668,9 @@ function People({ ctx }: { ctx: Ctx }) {
               <h3>{facePreview.name}</h3>
               <button type="button" className="wk-icon-btn" onClick={() => setFacePreview(null)} aria-label="Close"><X size={16} /></button>
             </div>
-            <img src={facePreview.url} alt={`${facePreview.name} reference`} style={{ width: 220, height: 220, borderRadius: 12, objectFit: 'cover', margin: '0 auto' }} />
+            <img src={facePreview.url} alt={`${facePreview.name} locked KYC`} style={{ width: 220, height: 220, borderRadius: 12, objectFit: 'cover', margin: '0 auto' }} />
             <p className="wk-hint" style={{ fontSize: 12 }}>
-              Enrolled reference photo{facePreview.updatedAt ? ` · ${fmt(facePreview.updatedAt)}` : ''}.
+              Locked KYC reference{facePreview.updatedAt ? ` · ${fmt(facePreview.updatedAt)}` : ''}.
             </p>
             <div className="bio-modal-actions" style={{ justifyContent: 'center' }}>
               <button type="button" className="wk-btn" onClick={() => setFacePreview(null)}>Close</button>
@@ -622,6 +688,19 @@ function People({ ctx }: { ctx: Ctx }) {
             <Field label="Work email"><input required type="email" value={f.email} onChange={e => setF({ ...f, email: e.target.value })} /></Field>
             <Field label="Department"><input value={f.department} onChange={e => setF({ ...f, department: e.target.value })} /></Field>
             <Field label="Title"><input value={f.title} onChange={e => setF({ ...f, title: e.target.value })} /></Field>
+            {activeSites.length > 0 && (
+              <Field label="Office location">
+                <CustomSelect
+                  value={f.assignedSiteId}
+                  onChange={v => setF({ ...f, assignedSiteId: v })}
+                  ariaLabel="Office location"
+                  options={[
+                    { value: '', label: 'Use organisation default' },
+                    ...activeSites.map(s => ({ value: String(s.id), label: String(s.name) })),
+                  ]}
+                />
+              </Field>
+            )}
             <div className="wk-actions"><button className="wk-btn" disabled={formBusy}>{formBusy ? 'Sending…' : 'Add & send invite'}</button></div>
           </form>
           <Msg msg={empMsg} />
@@ -635,22 +714,34 @@ function People({ ctx }: { ctx: Ctx }) {
           <div className="wk-scroll">
             <table className="wk-table">
               <thead>
-                <tr><th>No.</th><th>Name</th><th>Email</th><th>Department</th><th>Face photo</th><th>Invite status</th>{canManage && <th />}</tr>
+                <tr><th>No.</th><th>Name</th><th>Email</th><th>Office</th><th>KYC</th><th>Invite status</th>{canManage && <th />}</tr>
               </thead>
               <tbody>
                 {emp.data.map(r => (
                   <tr key={r.id}>
                     <td className="mono">{r.employee_number}</td>
-                    <td>{r.name}</td>
+                    <td>{r.name}<small>{r.department ?? ''}</small></td>
                     <td>{r.work_email}</td>
-                    <td>{r.department ?? ''}</td>
+                    <td>
+                      {canManage && activeSites.length > 1 ? (
+                        <select
+                          aria-label={`Office for ${r.name}`}
+                          value={r.assigned_site_id ?? ''}
+                          onChange={e => void statusAct.run('updateEmployeeSite', { employeeId: r.id, siteId: e.target.value || null }, 'Office location updated')}
+                          style={{ fontSize: 12, padding: '4px 6px', borderRadius: 6, border: '1px solid var(--border)' }}
+                        >
+                          <option value="">Default</option>
+                          {activeSites.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                        </select>
+                      ) : (r.assigned_site_name ?? 'Default')}
+                    </td>
                     <td>
                       {faceMap.has(r.id) ? (
                         <button type="button" className="wk-row-link" onClick={() => void viewFacePhoto(r.id, r.name)}>
-                          <span className="wk-chip wk-ok">Added</span>
+                          <span className="wk-chip wk-ok">Locked</span>
                         </button>
                       ) : (
-                        <span className="wk-chip wk-neutral">Missing</span>
+                        <span className="wk-chip wk-warn">Pending</span>
                       )}
                     </td>
                     <td><InviteBadge status={r.status} sentAt={r.invite_sent_at} sentVia={r.invite_sent_via} /></td>
@@ -658,7 +749,7 @@ function People({ ctx }: { ctx: Ctx }) {
                       <td className="wk-align-right">
                         <div className="wk-btn-row">
                           {r.status === 'invited' && (
-                            <button className="wk-btn wk-ghost wk-small" disabled={linkBusy === r.id} onClick={() => void regen('employee', r.id, r.work_email, 'employee')}>
+                            <button className="wk-btn wk-ghost wk-small" disabled={linkBusy === r.id} onClick={() => setResendPicker({ kind: 'employee', targetId: r.id, email: r.work_email, role: 'employee' })}>
                               <Link2 size={13} /> {linkBusy === r.id ? 'Sending…' : 'Resend invite'}
                             </button>
                           )}
@@ -704,19 +795,46 @@ function People({ ctx }: { ctx: Ctx }) {
               <button className="wk-btn" disabled={formBusy}>{formBusy ? 'Sending…' : 'Send invite'}</button>
             </form>
           )}
-          <Msg msg={invMsg ?? invite.msg} />
+          <Msg msg={roleMsg ?? invMsg ?? invite.msg} />
           <div className="wk-scroll">
             <table className="wk-table">
               <thead><tr><th>Email</th><th>Role</th><th>Status</th>{canInvite && <th />}</tr></thead>
               <tbody>
-                {mem.data.members.map((m: Row) => (
-                  <tr key={m.id || m.email + m.role}>
-                    <td>{m.email}</td>
-                    <td>{ROLE_NAME[m.role as Role] ?? m.role}</td>
-                    <td><Chip value={m.status} /></td>
-                    {canInvite && <td />}
-                  </tr>
-                ))}
+                {mem.data.members.map((m: Row) => {
+                  const canEditRole = canInvite && m.role !== 'owner' && !(m.role === 'admin' && ctx.role !== 'owner')
+                  const draft = roleDraft[m.id] ?? m.role
+                  return (
+                    <tr key={m.id || m.email + m.role}>
+                      <td>{m.email}</td>
+                      <td>
+                        {canEditRole ? (
+                          <select
+                            aria-label={`Role for ${m.email}`}
+                            value={draft}
+                            onChange={e => setRoleDraft(prev => ({ ...prev, [m.id]: e.target.value }))}
+                            style={{ fontSize: 13, padding: '5px 8px', borderRadius: 6, border: '1px solid var(--border)' }}
+                          >
+                            <option value="employee">Employee</option>
+                            <option value="supervisor">Supervisor</option>
+                            <option value="hr_manager">HR manager</option>
+                            <option value="auditor">Auditor</option>
+                            {ctx.role === 'owner' && <option value="admin">Admin</option>}
+                          </select>
+                        ) : (ROLE_NAME[m.role as Role] ?? m.role)}
+                      </td>
+                      <td><Chip value={m.status} /></td>
+                      {canInvite && (
+                        <td className="wk-align-right">
+                          {canEditRole && draft !== m.role && (
+                            <button className="wk-btn wk-small" disabled={roleBusy === m.id} onClick={() => void changeRole(m)}>
+                              {roleBusy === m.id ? 'Updating…' : 'Update role'}
+                            </button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  )
+                })}
                 {mem.data.invitations.map((m: Row) => (
                   <tr key={m.id || 'i' + m.email}>
                     <td>{m.email}</td>
@@ -726,7 +844,7 @@ function People({ ctx }: { ctx: Ctx }) {
                       <td className="wk-align-right">
                         {m.id && (
                           <div className="wk-btn-row">
-                            <button className="wk-btn wk-ghost wk-small" disabled={linkBusy === m.id} onClick={() => void regen('member', m.id, m.email, m.role)}>
+                            <button className="wk-btn wk-ghost wk-small" disabled={linkBusy === m.id} onClick={() => setResendPicker({ kind: 'member', targetId: m.id, email: m.email, role: m.role })}>
                               <Link2 size={13} /> {linkBusy === m.id ? 'Sending…' : 'Resend'}
                             </button>
                             <button className="wk-btn wk-ghost wk-small" disabled={invite.busy} onClick={() => void invite.run('revokeInvitation', { invitationId: m.id }, 'Invitation revoked')}>
@@ -747,57 +865,111 @@ function People({ ctx }: { ctx: Ctx }) {
   )
 }
 
-/* ---------------- Devices ---------------- */
+/* ---------------- Devices (Fraud Alerts + Biometric Reset Requests + Bound Devices) ---------------- */
 function Devices({ ctx }: { ctx: Ctx }) {
   const { data, error, loading, reload } = useLoad<Row[]>(ctx, 'devices')
-  const act = useAction(ctx, () => void reload())
+  const alerts = useLoad<Row[]>(ctx, 'sharedDeviceAlerts')
+  const resets = useLoad<Row[]>(ctx, 'biometricResetRequests')
+  const act = useAction(ctx, () => { clearOrgCache(ctx.organizationId); void reload(); void alerts.reload(); void resets.reload() })
   const [reason, setReason] = useState<Record<string, string>>({})
   const canRevoke = MANAGE_PEOPLE.includes(ctx.role)
 
   return (
-    <Card title="Bound devices">
-      <State loading={loading} error={error} />
-      <Msg msg={act.msg} />
-      {data && (data.length ? (
-        <div className="wk-scroll">
-          <table className="wk-table">
-            <thead><tr><th>Employee</th><th>Platform</th><th>Integrity</th><th>Last seen</th><th>Status</th>{canRevoke && <th />}</tr></thead>
-            <tbody>
-              {data.map(d => (
-                <tr key={d.id}>
-                  <td>{d.employee}<small className="mono">{d.employee_number}</small></td>
-                  <td>{d.platform}</td>
-                  <td><Chip value={d.integrity} /></td>
-                  <td className="mono">{fmt(d.last_seen_at)}</td>
-                  <td><Chip value={d.status} /></td>
-                  {canRevoke && (
-                    <td className="wk-decide">
-                      {d.status === 'active' && (
-                        <>
-                          <input
-                            aria-label="Revoke reason"
-                            placeholder="Reason"
-                            value={reason[d.id] ?? ''}
-                            onChange={e => setReason({ ...reason, [d.id]: e.target.value })}
-                          />
-                          <button
-                            className="wk-btn wk-ghost wk-small"
-                            disabled={act.busy || (reason[d.id] ?? '').trim().length < 3}
-                            onClick={() => void act.run('revokeDevice', { deviceId: d.id, reason: reason[d.id] }, 'Device revoked')}
-                          >
-                            Revoke
-                          </button>
-                        </>
-                      )}
+    <>
+      {alerts.data && alerts.data.length > 0 && (
+        <Card title="Shared device fraud alerts">
+          <div className="wk-scroll">
+            <table className="wk-table">
+              <thead><tr><th>Time</th><th>Blocked employee</th><th>Phone previously used by</th></tr></thead>
+              <tbody>
+                {alerts.data.map(a => (
+                  <tr key={a.id}>
+                    <td className="mono">{fmt(a.at)}</td>
+                    <td>{a.employee_name || 'Employee'}<small className="mono">{a.employee_number}</small></td>
+                    <td><span className="wk-chip wk-bad">{a.previous_employee_name || 'Another worker'}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {canRevoke && resets.data && resets.data.filter(r => r.status === 'pending').length > 0 && (
+        <Card title="Biometric reset requests">
+          <Msg msg={act.msg} />
+          <div className="wk-scroll">
+            <table className="wk-table">
+              <thead><tr><th>Employee</th><th>Type</th><th>Reason</th><th>Requested</th><th /></tr></thead>
+              <tbody>
+                {resets.data.filter(r => r.status === 'pending').map(r => (
+                  <tr key={r.id}>
+                    <td>{r.employee_name}<small className="mono">{r.employee_number}</small></td>
+                    <td><span className="wk-chip wk-warn">{r.kind}</span></td>
+                    <td>{r.reason}</td>
+                    <td className="mono">{fmt(r.created_at)}</td>
+                    <td className="wk-align-right">
+                      <div className="wk-btn-row">
+                        <button className="wk-btn wk-small" disabled={act.busy} onClick={() => void act.run('decideBiometricReset', { requestId: r.id, approve: true, note: 'Approved by admin' }, 'Reset approved — employee can re-enroll')}>
+                          Approve reset
+                        </button>
+                        <button className="wk-btn wk-ghost wk-small" disabled={act.busy} onClick={() => void act.run('decideBiometricReset', { requestId: r.id, approve: false, note: 'Declined by admin' }, 'Request declined')}>
+                          Decline
+                        </button>
+                      </div>
                     </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : <Empty text="No devices bound yet" />)}
-    </Card>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      <Card title="Bound devices">
+        <State loading={loading} error={error} />
+        <Msg msg={act.msg} />
+        {data && (data.length ? (
+          <div className="wk-scroll">
+            <table className="wk-table">
+              <thead><tr><th>Employee</th><th>Platform</th><th>Integrity</th><th>Last seen</th><th>Status</th>{canRevoke && <th />}</tr></thead>
+              <tbody>
+                {data.map(d => (
+                  <tr key={d.id}>
+                    <td>{d.employee}<small className="mono">{d.employee_number}</small></td>
+                    <td>{d.platform}</td>
+                    <td><Chip value={d.integrity} /></td>
+                    <td className="mono">{fmt(d.last_seen_at)}</td>
+                    <td><Chip value={d.status} /></td>
+                    {canRevoke && (
+                      <td className="wk-decide">
+                        {d.status === 'active' && (
+                          <>
+                            <input
+                              aria-label="Revoke reason"
+                              placeholder="Reason"
+                              value={reason[d.id] ?? ''}
+                              onChange={e => setReason({ ...reason, [d.id]: e.target.value })}
+                            />
+                            <button
+                              className="wk-btn wk-ghost wk-small"
+                              disabled={act.busy || (reason[d.id] ?? '').trim().length < 3}
+                              onClick={() => void act.run('revokeDevice', { deviceId: d.id, reason: reason[d.id] }, 'Device revoked')}
+                            >
+                              Revoke
+                            </button>
+                          </>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <Empty text="No devices bound yet" />)}
+      </Card>
+    </>
   )
 }
 
@@ -813,6 +985,7 @@ function Sites({ ctx }: { ctx: Ctx }) {
   })
   const canManage = MANAGE_PEOPLE.includes(ctx.role)
   const [editingSiteId, setEditingSiteId] = useState<string | null>(null)
+  const [formOpen, setFormOpen] = useState(false)
   const [f, setF] = useState({ name: '', address: '', latitude: '', longitude: '', radius: '100', accuracyLimit: '50' })
   const [locationSource, setLocationSource] = useState<LocationSource>('manual_pin')
   const [sourceAccuracyM, setSourceAccuracyM] = useState<number | null>(null)
@@ -821,9 +994,11 @@ function Sites({ ctx }: { ctx: Ctx }) {
   const [makeDefault, setMakeDefault] = useState(true)
   const [localMsg, setLocalMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const currentDefaultId = defSched.data?.site_id || ''
+  const showForm = canManage && (formOpen || Boolean(editingSiteId) || (data != null && data.length === 0))
 
   const resetForm = () => {
     setEditingSiteId(null)
+    setFormOpen(false)
     setF({ name: '', address: '', latitude: '', longitude: '', radius: '100', accuracyLimit: '50' })
     setLocationSource('manual_pin')
     setSourceAccuracyM(null)
@@ -832,6 +1007,7 @@ function Sites({ ctx }: { ctx: Ctx }) {
   }
 
   const beginEditSite = (s: Row) => {
+    setFormOpen(true)
     setEditingSiteId(String(s.id))
     setF({
       name: String(s.name ?? ''),
@@ -925,10 +1101,10 @@ function Sites({ ctx }: { ctx: Ctx }) {
 
   return (
     <>
-      {canManage && (
+      {showForm && (
         <Card
           title={editingSiteId ? 'Edit site' : 'Add site'}
-          action={editingSiteId ? (
+          action={data && data.length > 0 ? (
             <button type="button" className="wk-btn wk-ghost wk-small" onClick={resetForm}>
               Cancel
             </button>
@@ -1072,7 +1248,14 @@ function Sites({ ctx }: { ctx: Ctx }) {
           <Msg msg={localMsg ?? act.msg} />
         </Card>
       )}
-      <Card title="Sites">
+      <Card
+        title="Sites"
+        action={canManage && !showForm ? (
+          <button type="button" className="wk-btn wk-small" onClick={() => { resetForm(); setFormOpen(true); setMakeDefault(!data?.length) }}>
+            + Add site
+          </button>
+        ) : undefined}
+      >
         <State loading={loading} error={error} />
         {data && (data.length ? (
           <div className="wk-scroll">
@@ -1161,13 +1344,13 @@ function CheckinSecurityCard({ ctx }: { ctx: Ctx }) {
   const save = useAction(ctx, () => void policy.reload())
   const [proof, setProof] = useState<'off' | 'any' | 'biometric'>('any')
   const [reqSite, setReqSite] = useState(false)
-  const [blockShared, setBlockShared] = useState(false)
+  const [blockShared, setBlockShared] = useState(true)
 
   useEffect(() => {
     if (!policy.data) return
     setProof(policy.data.proof_policy || 'any')
     setReqSite(policy.data.require_site_geofence === true)
-    setBlockShared(policy.data.block_shared_browser === true)
+    setBlockShared(policy.data.block_shared_browser !== false)
   }, [policy.data])
 
   return (
@@ -1185,7 +1368,7 @@ function CheckinSecurityCard({ ctx }: { ctx: Ctx }) {
             onChange={v => setProof(v as 'off' | 'any' | 'biometric')}
             ariaLabel="Proof required"
             options={[
-              { value: 'any', label: 'Device passkey or photo' },
+              { value: 'any', label: 'Live face or device passkey' },
               { value: 'biometric', label: 'Device passkey only' },
               { value: 'off', label: 'Optional' },
             ]}
@@ -1193,7 +1376,7 @@ function CheckinSecurityCard({ ctx }: { ctx: Ctx }) {
         </Field>
         <label className="bio-consent" style={{ gridColumn: '1 / -1' }}>
           <input type="checkbox" checked={blockShared} onChange={e => setBlockShared(e.target.checked)} />
-          <span>Block shared phones (off lets coworkers share a phone with separate accounts)</span>
+          <span>Block shared phones (flags &amp; blocks same device across two employees)</span>
         </label>
         <label className="bio-consent" style={{ gridColumn: '1 / -1' }}>
           <input type="checkbox" checked={reqSite} onChange={e => setReqSite(e.target.checked)} />
@@ -1906,56 +2089,47 @@ function getOrCreateBrowserToken(): string {
   }
 }
 
-/* ---------------- Employee Today (Biometrics + Camera + GPS) ---------------- */
-function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
+/* ---------------- Employee Clock In (Compulsory KYC Gate + Clean 3-Stage Flow) ---------------- */
+function Today({ ctx }: { ctx: Ctx; go: (p: PageId) => void }) {
   const { data, error, loading, reload } = useLoad(ctx, 'myToday')
-  const upcoming = useLoad<Row[]>(ctx, 'myUpcoming')
-  const faceProfile = useLoad<{ enrolled: boolean; applicable?: boolean }>(ctx, 'myFaceProfile')
+  const faceProfile = useLoad<{
+    enrolled: boolean
+    applicable?: boolean
+    locked?: boolean
+    face_descriptor?: number[] | null
+  }>(ctx, 'myFaceProfile')
   const policy = useLoad<{ proof_policy: 'off' | 'any' | 'biometric'; require_site_geofence: boolean; block_shared_browser: boolean; has_default_site: boolean }>(ctx, 'checkinPolicy')
-  const [bioCount, setBioCount] = useState(0)
+  const [bioCount, setBioCount] = useState<number | null>(null)
   const [bioSupported, setBioSupported] = useState(false)
-  const [bioVer, setBioVer] = useState<{ verificationId: string; deviceLabel: string } | null>(null)
-  const [faceCapture, setFaceCapture] = useState<{ sha256: string; dataUrl: string } | null>(null)
+  const [stage, setStage] = useState<'ready' | 'verify' | 'processing' | 'result'>('ready')
   const [showCamera, setShowCamera] = useState(false)
-  const [busy, setBusy] = useState(false)
   const [bioBusy, setBioBusy] = useState(false)
+  const [stageErr, setStageErr] = useState('')
   const [result, setResult] = useState<{ tone: 'ok' | 'warn' | 'bad'; title: string; subtitle?: string; checks: string[] } | null>(null)
 
-  useEffect(() => {
-    void Promise.all([isPlatformBiometricSupported(), listBiometrics(ctx.token).catch(() => [])]).then(([sup, list]) => {
-      setBioSupported(sup)
-      setBioCount(list.length)
-    })
+  const refreshBio = useCallback(async () => {
+    const [sup, list] = await Promise.all([isPlatformBiometricSupported(), listBiometrics(ctx.token).catch(() => [])])
+    setBioSupported(sup)
+    setBioCount(list.length)
   }, [ctx.token])
+
+  useEffect(() => { void refreshBio() }, [refreshBio])
 
   const eventType: 'clock_in' | 'clock_out' = data?.clocked_in ? 'clock_out' : 'clock_in'
   const proofMode = policy.data?.proof_policy ?? 'any'
-  const proofSatisfied = proofMode === 'off'
-    ? true
-    : proofMode === 'biometric'
-      ? Boolean(bioVer)
-      : Boolean(bioVer || faceCapture)
   const siteBlocked = Boolean(policy.data?.require_site_geofence && !policy.data?.has_default_site)
+  const needsFaceKyc = Boolean(faceProfile.data && faceProfile.data.applicable !== false && !faceProfile.data.enrolled)
+  const needsPasskey = Boolean(bioCount === 0 && bioSupported)
+  const kycIncomplete = needsFaceKyc || needsPasskey
 
-  const runBiometric = async () => {
-    setBioBusy(true); setResult(null)
-    try {
-      if (bioCount === 0) {
-        await enrollBiometric(ctx.token, ctx.organizationId)
-        setBioCount(1)
-      }
-      const verified = await verifyBiometric(ctx.token, eventType, ctx.organizationId)
-      setBioVer(verified)
-    } catch (e) {
-      setResult({ tone: 'bad', title: 'Device passkey check not completed', checks: [friendlyBioError(e, 'Passkey verification failed.')] })
-    } finally {
-      setBioBusy(false)
-    }
-  }
-
-  const clock = async () => {
-    if (!data) return
-    setBusy(true); setResult(null)
+  const submitAttendance = async (proof: {
+    bioVer?: { verificationId: string; deviceLabel: string } | null
+    face?: FaceCaptureResult | null
+    mode: 'face' | 'passkey'
+  }) => {
+    setStage('processing')
+    setStageErr('')
+    setResult(null)
     try {
       if (!navigator.onLine) throw new Error('You are offline. Nothing was recorded.')
       const fix = await capturePreciseLocation({
@@ -1966,10 +2140,10 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
         throw new Error('Allow location access to clock in.')
       })
 
-      const response = await fetch('/api/attendance-event', {
+      const sendReq = (tok: string) => fetch('/api/attendance-event', {
         method: 'POST',
         credentials: 'omit',
-        headers: { Authorization: `Bearer ${ctx.token}`, 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           organizationId: ctx.organizationId,
           deviceId: null,
@@ -1983,16 +2157,27 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
           clientCapturedAt: new Date().toISOString(),
           clockOffsetS: 0,
           offline: false,
-          biometricVerificationId: bioVer?.verificationId ?? null,
-          faceCaptureSha256: faceCapture?.sha256 ?? null,
+          biometricVerificationId: proof.bioVer?.verificationId ?? null,
+          faceCaptureSha256: proof.face?.sha256 ?? null,
+          faceMatchScore: proof.face?.matchScore ?? null,
+          livenessChallenge: proof.face?.challenge ?? null,
+          verifiedMode: proof.mode,
           browserToken: getOrCreateBrowserToken(),
         }),
       })
+      let response = await sendReq(ctx.token)
+      if (response.status === 401 && ctx.getFreshToken) {
+        const fresh = await ctx.getFreshToken()
+        if (fresh) response = await sendReq(fresh)
+      }
       const out = await response.json().catch(() => ({})) as Row
       if (!response.ok || !out.ok) throw new Error(out.error || 'Could not record attendance')
       const checks = reasonText(out.reason_codes).filter(Boolean)
-      if (out.shared_device_observed) {
-        checks.push('Shared device noted — separate account verified')
+      if (proof.face?.matchScore != null) {
+        checks.unshift(`Face match ${Math.round(proof.face.matchScore * 100)}%`)
+      }
+      if (proof.bioVer) {
+        checks.unshift('Passkey verified')
       }
       const lateMin = Number(out.late_minutes ?? 0)
       const isLate = eventType === 'clock_in' && lateMin > 0
@@ -2002,182 +2187,251 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
           title: eventType === 'clock_in'
             ? (isLate ? `Clocked in — late by ${formatLateDuration(lateMin)}` : 'Clocked in on time')
             : 'Clocked out',
-          subtitle: isLate ? 'Your attendance has been recorded and flagged as a late arrival.' : 'All required checks passed.',
+          subtitle: isLate ? 'Recorded and flagged as late arrival.' : 'All checks passed.',
           checks,
         })
       } else if (out.status === 'review') {
         setResult({
           tone: 'warn',
           title: eventType === 'clock_in'
-            ? (isLate ? `Clocked in (pending review) — late by ${formatLateDuration(lateMin)}` : 'Clocked in — pending review')
+            ? (isLate ? `Clocked in (review) — late by ${formatLateDuration(lateMin)}` : 'Clocked in — pending review')
             : 'Clocked out — pending review',
-          subtitle: isLate
-            ? 'Your attendance is recorded. Your manager will see both the review note and late arrival.'
-            : 'Your attendance is recorded and waiting for manager review.',
+          subtitle: 'Recorded and sent to your supervisor.',
           checks,
         })
       } else {
         setResult({
           tone: 'bad',
-          title: 'Could not record attendance',
+          title: 'Clock-in rejected',
           subtitle: 'Fix the item(s) below and try again.',
           checks,
         })
       }
-      setBioVer(null)
-      setFaceCapture(null)
+      setStage('result')
+      clearOrgCache(ctx.organizationId)
       await reload()
     } catch (e) {
-      setResult({ tone: 'bad', title: 'Could not record attendance', checks: [e instanceof Error ? e.message : 'Something went wrong'] })
-    } finally {
-      setBusy(false)
+      setResult({
+        tone: 'bad',
+        title: 'Could not complete check-in',
+        checks: [e instanceof Error ? e.message : 'Something went wrong'],
+      })
+      setStage('result')
     }
   }
 
+  const startPasskeyVerify = async () => {
+    setBioBusy(true); setStageErr('')
+    try {
+      const freshToken = (ctx.getFreshToken ? await ctx.getFreshToken() : null) || ctx.token
+      const verified = await verifyBiometric(freshToken, eventType, ctx.organizationId)
+      await submitAttendance({ bioVer: verified, mode: 'passkey' })
+    } catch (e) {
+      setStageErr(friendlyBioError(e, 'Passkey verification failed.'))
+    } finally {
+      setBioBusy(false)
+    }
+  }
+
+  const handleFaceVerified = (face: FaceCaptureResult) => {
+    setShowCamera(false)
+    void submitAttendance({ face, mode: 'face' })
+  }
+
+  // Compulsory KYC Onboarding Gate before employees can clock in.
+  if (data && kycIncomplete && stage === 'ready') {
+    return (
+      <div style={{ maxWidth: 540, margin: '0 auto', display: 'grid', gap: 16 }}>
+        <section className="wk-card" style={{ textAlign: 'center' }}>
+          <h2 style={{ margin: '0 0 6px', fontSize: 20 }}>Complete onboarding KYC</h2>
+          <p className="wk-hint" style={{ margin: 0 }}>
+            Both steps are required once and locked to your account before you can clock in.
+          </p>
+        </section>
+        <FaceProfileCard
+          token={ctx.token}
+          organizationId={ctx.organizationId}
+          onUpdated={() => { clearOrgCache(ctx.organizationId); void faceProfile.reload() }}
+        />
+        {bioSupported && (
+          <BiometricsPanel
+            token={ctx.token}
+            organizationId={ctx.organizationId}
+            onUpdated={() => void refreshBio()}
+          />
+        )}
+      </div>
+    )
+  }
+
   return (
-    <>
-      <State loading={loading} error={error} />
-      {data && faceProfile.data && faceProfile.data.applicable !== false && !faceProfile.data.enrolled && (
-        <div className="face-prompt-banner" role="status">
+    <div style={{ maxWidth: 460, margin: '0 auto', width: '100%' }}>
+      <State loading={loading || (faceProfile.loading && !faceProfile.data)} error={error} />
+
+      {data && stage === 'ready' && (
+        <section className="wk-card wk-checkin-hero" style={{ textAlign: 'center', padding: '32px 24px', gap: 18 }}>
           <div>
-            <b>Add face photo</b>
-            <span>Required for profile checks</span>
+            <span className="wk-sub">
+              {data.shift ? `${data.shift.name} · ${data.shift.site}` : 'No shift assigned today'}
+            </span>
+            <h2 style={{ fontSize: 32, margin: '6px 0 0' }}>
+              {data.shift ? `${data.shift.start} – ${data.shift.end}` : 'Off shift'}
+            </h2>
           </div>
-          <button type="button" className="wk-btn wk-small" onClick={() => go('security')}>
-            <Camera size={14} /> Add photo
+
+          {data.last_event && (
+            <p className="wk-hint mono" style={{ margin: 0 }}>
+              Last: {String(data.last_event.type).replace(/_/g, ' ')} · {fmt(data.last_event.at)}
+            </p>
+          )}
+
+          {policy.data && !policy.data.has_default_site && (
+            <p className="wk-msg wk-msg-warn" style={{ margin: 0 }}>
+              {siteBlocked ? 'Paused until admin sets an office site' : 'No site geofence linked yet'}
+            </p>
+          )}
+
+          <button
+            type="button"
+            className="wk-btn wk-clock-btn"
+            style={{ width: '100%', padding: '16px 20px', fontSize: 16 }}
+            disabled={!data.shift || siteBlocked}
+            onClick={() => {
+              setStageErr('')
+              if (proofMode === 'off') {
+                void submitAttendance({ mode: 'passkey' })
+              } else {
+                setStage('verify')
+              }
+            }}
+          >
+            <ShieldCheck size={19} />
+            {eventType === 'clock_in' ? 'Clock in' : 'Clock out'}
           </button>
-        </div>
+        </section>
       )}
-      {data && (
-        <div className="wk-today-grid">
-          <section className="wk-card wk-checkin-hero">
-            <div className="wk-checkin-head">
-              <div>
-                <span className="wk-sub">
-                  {data.shift ? `${data.shift.name} · ${data.shift.site}` : 'No shift assigned today'}
-                </span>
-                <h2>{data.shift ? `${data.shift.start} – ${data.shift.end}` : 'Off shift'}</h2>
-              </div>
-              <Chip value={data.clocked_in ? 'active' : 'pending'} />
+
+      {data && stage === 'verify' && (
+        <section className="wk-card wk-checkin-hero" style={{ padding: '28px 24px', gap: 16 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div>
+              <span className="wk-sub">Step 2 of 3</span>
+              <h2 style={{ margin: '2px 0 0', fontSize: 20 }}>Verify identity</h2>
             </div>
+            <button type="button" className="wk-btn wk-ghost wk-small" onClick={() => setStage('ready')}>Back</button>
+          </div>
 
-            {data.last_event && (
-              <p className="wk-hint mono">
-                Last: {String(data.last_event.type).replace(/_/g, ' ')} · {fmt(data.last_event.at)}
-              </p>
-            )}
-
-            <div className="wk-verify-steps">
+          <div style={{ display: 'grid', gap: 10 }}>
+            {proofMode !== 'biometric' && (
               <button
                 type="button"
-                className={`wk-step-btn ${bioVer ? 'done' : ''}`}
-                disabled={bioBusy || (!bioSupported && bioCount === 0)}
-                onClick={() => void runBiometric()}
+                className="wk-step-btn"
+                onClick={() => { setStageErr(''); setShowCamera(true) }}
               >
-                {bioBusy ? <LoaderCircle size={16} className="spin" /> : bioVer ? <CheckCircle2 size={16} /> : <Fingerprint size={16} />}
+                <Camera size={20} />
                 <span>
-                  <b>{bioVer ? 'Passkey verified' : bioCount > 0 ? 'Verify device passkey' : 'Set up device passkey'}</b>
-                  <small>{bioVer ? bioVer.deviceLabel : bioSupported ? (proofMode === 'biometric' ? 'Required · biometric or PIN' : proofMode === 'any' ? 'Required (or take photo)' : 'Optional device lock') : 'Unsupported on this browser'}</small>
+                  <b>Face verification (recommended)</b>
+                  <small>Live challenge + match against your locked KYC face</small>
                 </span>
               </button>
-
-              <button
-                type="button"
-                className={`wk-step-btn ${faceCapture ? 'done' : ''}`}
-                onClick={() => setShowCamera(true)}
-              >
-                {faceCapture ? <CheckCircle2 size={16} /> : <Camera size={16} />}
-                <span>
-                  <b>{faceCapture ? 'Face photo attached' : 'Capture face photo'}</b>
-                  <small>{faceCapture ? `Hash ${faceCapture.sha256.slice(0, 8)}` : proofMode === 'any' ? 'Required (or use passkey)' : 'Optional camera check'}</small>
-                </span>
-              </button>
-            </div>
-
-            {!proofSatisfied && (
-              <p className="wk-hint" style={{ margin: 0 }}>
-                {proofMode === 'biometric' ? 'Verify device passkey above to clock in' : 'Verify device passkey or take a photo above'}
-              </p>
             )}
-            {policy.data && !policy.data.has_default_site && (
-              <p className="wk-msg wk-msg-warn" style={{ margin: 0 }}>
-                {siteBlocked ? 'Paused until admin sets a default site' : 'No site geofence linked yet'}
-              </p>
-            )}
-
-            <button className="wk-btn wk-clock-btn" disabled={busy || !data.shift || !proofSatisfied || siteBlocked} onClick={() => void clock()}>
-              {busy ? <LoaderCircle size={18} className="spin" /> : <ShieldCheck size={18} />}
-              {eventType === 'clock_in' ? 'Clock in' : 'Clock out'}
+            <button
+              type="button"
+              className="wk-step-btn"
+              disabled={bioBusy || (!bioSupported && bioCount === 0)}
+              onClick={() => void startPasskeyVerify()}
+            >
+              {bioBusy ? <LoaderCircle size={20} className="spin" /> : <Fingerprint size={20} />}
+              <span>
+                <b>Device passkey</b>
+                <small>{bioSupported ? 'Screen lock, fingerprint, or Face ID' : 'Unsupported on this browser'}</small>
+              </span>
             </button>
+          </div>
 
-            {result && (
-              <div className={`wk-check-card wk-check-${result.tone}`} role="status">
-                <div className="wk-check-head">
-                  {result.tone === 'ok' ? <CheckCircle2 size={18} /> : result.tone === 'warn' ? <Clock size={18} /> : <X size={18} />}
-                  <div>
-                    <b>{result.title}</b>
-                    {result.subtitle && <p>{result.subtitle}</p>}
-                  </div>
-                </div>
-                {result.checks.length > 0 && (
-                  <div className="wk-check-pills">
-                    {result.checks.map((c, i) => <span key={i} className="wk-check-pill">{c}</span>)}
-                  </div>
-                )}
+          {stageErr && <p className="wk-msg wk-msg-bad" role="alert" style={{ margin: 0 }}>{stageErr}</p>}
+        </section>
+      )}
+
+      {stage === 'processing' && (
+        <section className="wk-card" style={{ textAlign: 'center', padding: '44px 24px', display: 'grid', gap: 12, placeItems: 'center' }}>
+          <LoaderCircle size={28} className="spin" />
+          <h2 style={{ margin: 0, fontSize: 18 }}>Verifying location &amp; recording…</h2>
+          <span className="wk-hint" style={{ margin: 0 }}>Checking GPS boundary and device anti-fraud rules</span>
+        </section>
+      )}
+
+      {stage === 'result' && result && (
+        <section className="wk-card" style={{ padding: '28px 24px', display: 'grid', gap: 16 }}>
+          <div className={`wk-check-card wk-check-${result.tone}`} role="status" style={{ margin: 0 }}>
+            <div className="wk-check-head">
+              {result.tone === 'ok' ? <CheckCircle2 size={22} /> : result.tone === 'warn' ? <Clock size={22} /> : <X size={22} />}
+              <div>
+                <b style={{ fontSize: 16 }}>{result.title}</b>
+                {result.subtitle && <p>{result.subtitle}</p>}
+              </div>
+            </div>
+            {result.checks.length > 0 && (
+              <div className="wk-check-pills">
+                {result.checks.map((c, i) => <span key={i} className="wk-check-pill">{c}</span>)}
               </div>
             )}
-          </section>
-
-          <section className="wk-card">
-            <h3>Status</h3>
-            <div className="wk-list-rows">
-              <div className="wk-list-row"><span>Employee</span><b>{data.employee.name}</b></div>
-              <div className="wk-list-row"><span>ID</span><b className="mono">{data.employee.number}</b></div>
-              <div className="wk-list-row"><span>Device passkey</span><button className="wk-row-link" onClick={() => go('security')}>{bioCount > 0 ? `${bioCount} linked` : 'Set up'}</button></div>
-              <div className="wk-list-row"><span>Face photo</span><button className="wk-row-link" onClick={() => go('security')}>{faceProfile.data?.enrolled ? 'Added' : 'Add photo'}</button></div>
-            </div>
-          </section>
-
-          {upcoming.data && upcoming.data.length > 0 && (() => {
-            const first = upcoming.data[0]
-            const nextChange = upcoming.data.find(item => item.shift !== first?.shift || item.start !== first?.start)
-            return (
-              <section className="wk-card" style={{ gridColumn: '1 / -1' }}>
-                <div className="wk-card-head">
-                  <h3>Upcoming shifts</h3>
-                  {nextChange && (
-                    <span className="wk-chip wk-warn">
-                      Next change: {nextChange.date} → {nextChange.shift} ({nextChange.start})
-                    </span>
-                  )}
-                </div>
-                <div className="wk-scroll">
-                  <table className="wk-table">
-                    <thead><tr><th>Date</th><th>Shift</th><th>Hours</th><th>Site</th></tr></thead>
-                    <tbody>
-                      {upcoming.data.map(u => (
-                        <tr key={u.date}>
-                          <td className="mono">{u.date}</td>
-                          <td>{u.shift}</td>
-                          <td className="mono">{u.start} – {u.end}</td>
-                          <td>{u.site}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            )
-          })()}
-        </div>
+          </div>
+          <button
+            type="button"
+            className="wk-btn"
+            style={{ width: '100%' }}
+            onClick={() => { setResult(null); setStage('ready') }}
+          >
+            Done
+          </button>
+        </section>
       )}
+
       {showCamera && (
         <CameraFaceCapture
-          onCapture={res => setFaceCapture(res)}
+          mode="check"
+          enrolledDescriptor={faceProfile.data?.face_descriptor ?? null}
+          onCapture={handleFaceVerified}
           onClose={() => setShowCamera(false)}
         />
       )}
-    </>
+    </div>
+  )
+}
+
+function ShiftsPage({ ctx }: { ctx: Ctx }) {
+  const upcoming = useLoad<Row[]>(ctx, 'myUpcoming')
+  const first = upcoming.data?.[0]
+  const nextChange = upcoming.data?.find(item => item.shift !== first?.shift || item.start !== first?.start)
+  return (
+    <Card
+      title="Upcoming shifts"
+      action={nextChange ? (
+        <span className="wk-chip wk-warn">
+          Next change: {nextChange.date} → {nextChange.shift} ({nextChange.start})
+        </span>
+      ) : undefined}
+    >
+      <State loading={upcoming.loading} error={upcoming.error} />
+      {upcoming.data && (upcoming.data.length ? (
+        <div className="wk-scroll">
+          <table className="wk-table">
+            <thead><tr><th>Date</th><th>Shift</th><th>Hours</th><th>Site</th></tr></thead>
+            <tbody>
+              {upcoming.data.map(u => (
+                <tr key={u.date}>
+                  <td className="mono">{u.date}</td>
+                  <td>{u.shift}</td>
+                  <td className="mono">{u.start} – {u.end}</td>
+                  <td>{u.site}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <Empty text="No upcoming shifts assigned yet" />)}
+    </Card>
   )
 }
 
@@ -2303,6 +2557,7 @@ function Plans({ orgName }: { orgName: string }) {
 /* ---------------- Shell ---------------- */
 export function WorkspaceApp({
   token,
+  getFreshToken,
   organizationId,
   orgSlug,
   role,
@@ -2312,6 +2567,7 @@ export function WorkspaceApp({
   busy,
 }: {
   token: string
+  getFreshToken?: () => Promise<string | null>
   organizationId: string
   orgSlug?: string
   role: Role
@@ -2327,8 +2583,22 @@ export function WorkspaceApp({
   })()
   const [page, setPage] = useState<PageId>(initialTab)
   const [menuOpen, setMenuOpen] = useState(false)
-  const ctx: Ctx = { token, organizationId, role }
+  const [roleAlerts, setRoleAlerts] = useState<Array<{ id: string; old_role: string; new_role: string }>>([])
+  const ctx: Ctx = { token, getFreshToken, organizationId, role }
   const title = LABEL[page][0]
+
+  useEffect(() => {
+    if (!token) return
+    void api<Array<{ id: string; old_role: string; new_role: string }>>(ctx, 'myRoleNotifications')
+      .then(list => { if (Array.isArray(list)) setRoleAlerts(list) })
+      .catch(() => undefined)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, organizationId])
+
+  const dismissAlert = async (id: string) => {
+    setRoleAlerts(prev => prev.filter(a => a.id !== id))
+    await api(ctx, 'dismissRoleNotification', { notificationId: id }).catch(() => undefined)
+  }
 
   const go = (next: PageId) => {
     setPage(next)
@@ -2433,6 +2703,18 @@ export function WorkspaceApp({
           <span className="wk-page-meta">{orgName} · {ROLE_NAME[role]}</span>
         </header>
 
+        {roleAlerts.map(a => (
+          <div key={a.id} className="face-prompt-banner" role="status" style={{ marginBottom: 14, background: '#ecfdf5', borderColor: '#a7f3d0' }}>
+            <div>
+              <b>Your role has been updated to {ROLE_NAME[a.new_role as Role] ?? a.new_role}</b>
+              <span>Previously {ROLE_NAME[a.old_role as Role] ?? a.old_role} · reload or sign in again to refresh all menus</span>
+            </div>
+            <button type="button" className="wk-btn wk-small wk-ghost" onClick={() => void dismissAlert(a.id)}>
+              Dismiss
+            </button>
+          </div>
+        ))}
+
         {page === 'overview' && <Overview ctx={ctx} go={go} orgSlug={orgSlug} />}
         {page === 'people' && <People ctx={ctx} />}
         {page === 'devices' && <Devices ctx={ctx} />}
@@ -2443,6 +2725,7 @@ export function WorkspaceApp({
         {page === 'leave' && <EarlyLeave ctx={ctx} />}
         {page === 'audit' && <Audit ctx={ctx} />}
         {page === 'today' && <Today ctx={ctx} go={go} />}
+        {page === 'shifts' && <ShiftsPage ctx={ctx} />}
         {page === 'history' && <HistoryPage ctx={ctx} />}
         {page === 'security' && (
           <div style={{ display: 'grid', gap: 16 }}>
