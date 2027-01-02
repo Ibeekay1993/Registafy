@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { CheckCircle2, Layers, LoaderCircle, LocateFixed, Search, Square, X } from 'lucide-react'
+import { CheckCircle2, ExternalLink, Layers, LoaderCircle, LocateFixed, Search, Square, X } from 'lucide-react'
 
 type GeoResult = {
   display_name: string
@@ -15,6 +15,8 @@ const VIEW_LNG = 3.95
 
 const STREET_TILES = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
 const SATELLITE_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+const SAT_ROADS_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}'
+const SAT_LABELS_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'
 
 // Open Location Code (Google Plus Code) pure decoder — Apache 2.0 algorithm, $0/month, ~1 m accuracy.
 const OLC_ALPHABET = '23456789CFGHJMPQRVWX'
@@ -132,12 +134,15 @@ export function SiteMapPicker({
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<L.Map | null>(null)
   const tileRef = useRef<L.TileLayer | null>(null)
+  const roadsLayerRef = useRef<L.TileLayer | null>(null)
+  const labelsLayerRef = useRef<L.TileLayer | null>(null)
   const markerRef = useRef<L.Marker | null>(null)
   const circleRef = useRef<L.Circle | null>(null)
   const accCircleRef = useRef<L.Circle | null>(null)
   const watchIdRef = useRef<number | null>(null)
   const timerRef = useRef<number | null>(null)
   const lastGeoAtRef = useRef(0)
+  const skipNextPanRef = useRef(false)
   const onPickRef = useRef(onPick)
   onPickRef.current = onPick
 
@@ -174,11 +179,11 @@ export function SiteMapPicker({
     if (!markerRef.current) {
       const pinIcon = L.divIcon({
         className: 'reg-pin-icon',
-        html: '<span class="reg-pin-dot"></span>',
-        iconSize: [22, 22],
-        iconAnchor: [11, 11],
+        html: '<span class="reg-pin-ring"></span><span class="reg-pin-dot"></span>',
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
       })
-      const pin = L.marker([lat, lng], { draggable: true, icon: pinIcon }).addTo(map)
+      const pin = L.marker([lat, lng], { draggable: true, icon: pinIcon, zIndexOffset: 1000 }).addTo(map)
       pin.on('dragend', () => {
         const pos = pin.getLatLng()
         stopWatch()
@@ -187,6 +192,7 @@ export function SiteMapPicker({
       markerRef.current = pin
     } else {
       markerRef.current.setLatLng([lat, lng])
+      markerRef.current.setZIndexOffset(1000)
     }
     if (!circleRef.current) {
       circleRef.current = L.circle([lat, lng], {
@@ -228,25 +234,67 @@ export function SiteMapPicker({
     if (accCircleRef.current) { accCircleRef.current.remove(); accCircleRef.current = null }
     ensurePinAndCircle(lat, lng)
     if (opts?.source) setPinSource(opts.source)
+    // Prevent the reactive panTo effect from cancelling setView(..., zoom) right after applyPin.
+    skipNextPanRef.current = true
     onPickRef.current({ lat, lng, ...(opts?.address ? { address: opts.address } : {}) })
     const map = mapRef.current
-    if (map && opts?.zoom) map.setView([lat, lng], Math.max(map.getZoom(), opts.zoom), { animate: true })
+    if (map) {
+      if (opts?.zoom) {
+        map.setView([lat, lng], Math.max(map.getZoom(), opts.zoom), { animate: true })
+      } else {
+        map.panTo([lat, lng], { animate: true })
+      }
+    }
     if (!opts?.address && !opts?.skipReverse) void reverseGeocode(lat, lng)
+  }
+
+  const mountBaseLayers = (map: L.Map, isSat: boolean) => {
+    if (tileRef.current) { tileRef.current.remove(); tileRef.current = null }
+    if (roadsLayerRef.current) { roadsLayerRef.current.remove(); roadsLayerRef.current = null }
+    if (labelsLayerRef.current) { labelsLayerRef.current.remove(); labelsLayerRef.current = null }
+
+    if (isSat) {
+      tileRef.current = L.tileLayer(SATELLITE_TILES, {
+        attribution: '&copy; Esri World Imagery',
+        maxNativeZoom: 18,
+        maxZoom: 20,
+      }).addTo(map)
+      roadsLayerRef.current = L.tileLayer(SAT_ROADS_TILES, {
+        maxNativeZoom: 18,
+        maxZoom: 20,
+        opacity: 0.78,
+        pane: 'satLabelsPane',
+      }).addTo(map)
+      labelsLayerRef.current = L.tileLayer(SAT_LABELS_TILES, {
+        maxNativeZoom: 18,
+        maxZoom: 20,
+        opacity: 0.92,
+        pane: 'satLabelsPane',
+      }).addTo(map)
+    } else {
+      tileRef.current = L.tileLayer(STREET_TILES, {
+        attribution: '&copy; OpenStreetMap',
+        maxNativeZoom: 19,
+        maxZoom: 20,
+      }).addTo(map)
+    }
+
+    if (markerRef.current) markerRef.current.setZIndexOffset(1000)
+    if (circleRef.current) circleRef.current.bringToFront()
   }
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
     const startLat = hasCoords ? parsedLat : VIEW_LAT
     const startLng = hasCoords ? parsedLng : VIEW_LNG
-    const map = L.map(containerRef.current, { scrollWheelZoom: true }).setView([startLat, startLng], hasCoords ? 18 : 12)
-
-    const tiles = L.tileLayer(satellite ? SATELLITE_TILES : STREET_TILES, {
-      attribution: satellite ? '&copy; Esri World Imagery' : '&copy; OpenStreetMap',
-      maxZoom: 20,
-    }).addTo(map)
+    const map = L.map(containerRef.current, { scrollWheelZoom: true, maxZoom: 20 }).setView([startLat, startLng], hasCoords ? 18 : 12)
+    // Dedicated pane above imagery (200) but below geofence circle (400) and blue pin (600).
+    const satLabelsPane = map.createPane('satLabelsPane')
+    satLabelsPane.style.zIndex = '250'
+    satLabelsPane.style.pointerEvents = 'none'
 
     mapRef.current = map
-    tileRef.current = tiles
+    mountBaseLayers(map, satellite)
     if (hasCoords) ensurePinAndCircle(parsedLat, parsedLng)
 
     map.on('click', (e: L.LeafletMouseEvent) => {
@@ -259,6 +307,8 @@ export function SiteMapPicker({
       map.remove()
       mapRef.current = null
       tileRef.current = null
+      roadsLayerRef.current = null
+      labelsLayerRef.current = null
       markerRef.current = null
       circleRef.current = null
       accCircleRef.current = null
@@ -269,18 +319,16 @@ export function SiteMapPicker({
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
-    if (tileRef.current) tileRef.current.remove()
-    tileRef.current = L.tileLayer(satellite ? SATELLITE_TILES : STREET_TILES, {
-      attribution: satellite ? '&copy; Esri World Imagery' : '&copy; OpenStreetMap',
-      maxZoom: 20,
-    }).addTo(map)
-    if (markerRef.current) markerRef.current.setZIndexOffset(500)
-    if (circleRef.current) circleRef.current.bringToFront()
+    mountBaseLayers(map, satellite)
   }, [satellite])
 
   useEffect(() => {
     if (!hasCoords) return
     ensurePinAndCircle(parsedLat, parsedLng)
+    if (skipNextPanRef.current) {
+      skipNextPanRef.current = false
+      return
+    }
     mapRef.current?.panTo([parsedLat, parsedLng], { animate: true })
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [parsedLat, parsedLng, radius, hasCoords])
@@ -427,18 +475,26 @@ export function SiteMapPicker({
         let refLat = hasCoords ? parsedLat : mapRef.current?.getCenter().lat ?? VIEW_LAT
         let refLng = hasCoords ? parsedLng : mapRef.current?.getCenter().lng ?? VIEW_LNG
         const locality = q.replace(PLUS_CODE_RE, '').replace(/^[\s,]+|[\s,]+$/g, '').replace(/\bnear\b/i, '').trim()
-        if (isShort && locality.length >= 3) {
-          const hits = await geocodeText(locality)
-          if (hits.length > 0) {
-            refLat = Number(hits[0].lat)
-            refLng = Number(hits[0].lon)
+        if (isShort) {
+          if (locality.length < 3) {
+            setPinSource(null)
+            setSearchError('Short Plus Codes need the area and city (e.g. XXXX+XXX, Area, City) to land on the right street — or paste the Google Maps Share link instead.')
+            return
           }
+          const hits = await geocodeText(locality)
+          if (hits.length === 0) {
+            setPinSource(null)
+            setSearchError(`Could not find "${locality}" to anchor that short Plus Code. Paste the full Google Maps Share link (maps.app.goo.gl/…) for an exact pin.`)
+            return
+          }
+          refLat = Number(hits[0].lat)
+          refLng = Number(hits[0].lon)
         }
         const decoded = decodePlusCode(plusMatch[0], refLat, refLng)
         if (decoded) {
           applyPin(decoded.lat, decoded.lng, {
             ...(locality ? { address: locality.slice(0, 180) } : {}),
-            source: { tone: 'ok', label: `Google Plus Code ${plusMatch[0].toUpperCase()} pinned accurately!` },
+            source: { tone: 'ok', label: `Plus Code ${plusMatch[0].toUpperCase()} pinned — tap "Verify in Google Maps" below to double-check your roof.` },
             zoom: 19,
           })
           return
@@ -475,6 +531,30 @@ export function SiteMapPicker({
     let bestAcc = Infinity
     let bestCoords: { lat: number; lng: number } | null = null
     let finished = false
+    let stage1Done = false
+    let stage2Done = false
+    let lastErrCode = 0
+
+    const showFinalError = () => {
+      finished = true
+      stopWatch()
+      setPinSource(null)
+      if (lastErrCode === 1) {
+        setSearchError('Location permission is blocked in this browser. Tap the lock icon in your address bar → Location → Allow, then tap My GPS again.')
+      } else if (lastErrCode === 2) {
+        setSearchError('Your device returned no location fix (check Location + Google Location Accuracy on phone, or Windows Location Services on PC). Fastest option: in Google Maps tap Share → Copy and paste the link above.')
+      } else {
+        setSearchError('Location took too long to respond. In Google Maps, tap Share → Copy and paste the link above (~3 seconds, exact to ~1 m).')
+      }
+    }
+
+    const maybeFailBoth = () => {
+      if (finished) return
+      if (stage1Done && stage2Done) {
+        if (bestCoords) finalize(bestAcc)
+        else showFinalError()
+      }
+    }
 
     const drawAccuracyHalo = (lat: number, lng: number, acc: number, isGood: boolean) => {
       const map = mapRef.current
@@ -554,34 +634,46 @@ export function SiteMapPicker({
 
     // Stage 1: Instant cached/fused OS location (same fast path Google Maps uses on phones).
     navigator.geolocation.getCurrentPosition(
-      pos => handleReading(pos, 'fused'),
-      () => { /* watchPosition will handle fallback/error */ },
-      { enableHighAccuracy: false, timeout: 5000, maximumAge: 60000 },
+      pos => {
+        stage1Done = true
+        handleReading(pos, 'fused')
+      },
+      err => {
+        stage1Done = true
+        lastErrCode = err.code || lastErrCode
+        if (err.code === err.PERMISSION_DENIED) {
+          showFinalError()
+          return
+        }
+        maybeFailBoth()
+      },
+      { enableHighAccuracy: false, timeout: 6000, maximumAge: 60000 },
     )
 
-    // Stage 2: High-accuracy refinement stream (allows up to 15s cached OS fix so Edge mobile doesn't hang).
+    // Stage 2: High-accuracy refinement stream (transient errors do NOT kill Stage 1).
     watchIdRef.current = navigator.geolocation.watchPosition(
       pos => handleReading(pos, 'gps'),
       err => {
         if (finished) return
+        lastErrCode = err.code || lastErrCode
         if (err.code === err.PERMISSION_DENIED) {
-          finished = true
-          stopWatch()
-          setPinSource(null)
-          setSearchError('Location permission denied. Enable Location in your browser settings, or paste a Google Maps share link.')
-        } else if (err.code === err.TIMEOUT && bestCoords) {
-          finalize(bestAcc)
-        } else if (!bestCoords) {
-          finished = true
-          stopWatch()
-          setPinSource(null)
-          setSearchError('Location unavailable. In Google Maps, tap Share → Copy and paste the link above.')
+          showFinalError()
+          return
         }
+        stage2Done = true
+        if (err.code === err.TIMEOUT && bestCoords) {
+          finalize(bestAcc)
+          return
+        }
+        maybeFailBoth()
       },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 15000 },
+      { enableHighAccuracy: true, timeout: 14000, maximumAge: 15000 },
     )
 
-    timerRef.current = window.setTimeout(() => finalize(bestAcc), 12000)
+    timerRef.current = window.setTimeout(() => {
+      if (bestCoords) finalize(bestAcc)
+      else showFinalError()
+    }, 15000)
   }
 
   return (
@@ -665,10 +757,18 @@ export function SiteMapPicker({
               <b>{geocoding ? 'Finding area name…' : address || 'Exact location pinned'}</b>
               <small className="mono">{parsedLat.toFixed(6)}, {parsedLng.toFixed(6)} · {radius} m radius</small>
             </div>
+            <a
+              className="wk-btn wk-ghost wk-small map-verify-link"
+              href={`https://www.google.com/maps/search/?api=1&query=${parsedLat.toFixed(6)},${parsedLng.toFixed(6)}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Verify on Google Maps <ExternalLink size={12} />
+            </a>
           </>
         ) : (
           <span className="wk-hint" style={{ margin: 0 }}>
-            No pin set yet. Paste a <b>Google Maps share link</b> (<code>maps.app.goo.gl/…</code>), <b>Plus Code</b>, <b>lat, lng</b>, or tap <b>My GPS</b>.
+            No pin set yet. Paste a <b>Google Maps share link</b> (<code>maps.app.goo.gl/…</code>), <b>Plus Code + city</b>, <b>lat, lng</b>, or tap <b>My GPS</b>.
           </span>
         )}
       </div>

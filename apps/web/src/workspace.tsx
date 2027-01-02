@@ -877,9 +877,27 @@ function Sites({ ctx }: { ctx: Ctx }) {
             </div>
           }
         >
-          <p className="wk-hint" style={{ marginBottom: 12 }}>
-            <b>Fastest &amp; exact (~1 m):</b> open Google Maps on your phone, tap <b>Share → Copy</b>, and paste the <code>maps.app.goo.gl</code> link straight into the box below (Plus Codes and <code>lat, lng</code> work too).
-          </p>
+          <details className="map-guide">
+            <summary>How to set your exact office location (2 easy options)</summary>
+            <div className="map-guide-grid">
+              <div>
+                <b>Option 1 · Google Maps Share link (Best · ~1 m)</b>
+                <ol>
+                  <li>Open <b>Google Maps</b> on your phone at the office.</li>
+                  <li>Tap your <b>blue dot</b> (or long-press your building roof) → <b>Share → Copy</b>.</li>
+                  <li>Paste the <code>maps.app.goo.gl</code> link into the box below — it pins automatically.</li>
+                </ol>
+              </div>
+              <div>
+                <b>Option 2 · My GPS (on your phone)</b>
+                <ol>
+                  <li>Turn on phone <b>Location</b> + <b>Google Location Accuracy</b> (or Windows Location on PC).</li>
+                  <li>Allow <b>Location</b> when the browser prompts you, then tap <b>My GPS</b>.</li>
+                  <li>Tap <b>Verify on Google Maps</b> below to confirm your roof matches the latest satellite view.</li>
+                </ol>
+              </div>
+            </div>
+          </details>
           <form className="wk-form" onSubmit={e => void submit(e)}>
             <Suspense fallback={<SkeletonRows rows={4} />}>
               <SiteMapPicker

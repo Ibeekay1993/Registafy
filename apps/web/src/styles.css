@@ -1195,19 +1195,35 @@ button, input, select { font-family: inherit; }
   place-items: center;
 }
 .map-clear-btn:hover { color: var(--ink); }
-.reg-pin-icon { background: transparent; border: 0; }
+.reg-pin-icon { background: transparent; border: 0; position: relative; }
+.reg-pin-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: rgba(37, 99, 235, 0.28);
+  animation: reg-pin-pulse 1.8s ease-out infinite;
+  pointer-events: none;
+}
 .reg-pin-dot {
+  position: absolute;
+  top: 4px;
+  left: 4px;
   display: block;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
   background: #2563eb;
   border: 3px solid #ffffff;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.35);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.45);
   cursor: grab;
+}
+@keyframes reg-pin-pulse {
+  0% { transform: scale(0.75); opacity: 0.9; }
+  100% { transform: scale(1.9); opacity: 0; }
 }
 .map-confirm-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
@@ -1217,9 +1233,22 @@ button, input, select { font-family: inherit; }
   color: var(--ok-ink);
 }
 .map-confirm-bar svg { flex-shrink: 0; }
-.map-confirm-text { display: grid; gap: 2px; min-width: 0; }
+.map-confirm-text { display: grid; gap: 2px; min-width: 0; flex: 1 1 180px; }
 .map-confirm-text b { font-size: 13px; color: var(--ink); font-weight: 600; }
 .map-confirm-text small { font-size: 12px; color: var(--ink-muted); }
+.map-verify-link { text-decoration: none; white-space: nowrap; flex-shrink: 0; }
+.map-guide {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  font-size: 13px;
+}
+.map-guide summary { cursor: pointer; font-weight: 600; color: var(--ink); }
+.map-guide-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 10px; }
+.map-guide-grid b { display: block; color: var(--ink); margin-bottom: 4px; font-size: 12.5px; }
+.map-guide-grid ol { margin: 0; padding-left: 18px; color: var(--ink-secondary); font-size: 12.5px; line-height: 1.5; }
 .radius-pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
 .radius-pill {
   height: 32px;
