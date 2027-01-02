@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { CheckCircle2, Crosshair, ExternalLink, Layers, LoaderCircle, LocateFixed, MapPin, RotateCcw, Search, Send, Square } from 'lucide-react'
+import { CheckCircle2, ClipboardPaste, Crosshair, ExternalLink, Layers, LoaderCircle, LocateFixed, MapPin, RotateCcw, Search, Send, Square } from 'lucide-react'
 import {
   LocationError,
   capturePreciseLocation,
@@ -307,7 +307,7 @@ export function LocationCapturePage() {
       if (err instanceof LocationError && err.code === 'denied') {
         setError('Location is blocked for this browser. Tap the lock icon next to the address bar → Permissions → Location → Allow (and turn ON Precise location), then tap Start again.')
       } else if (err instanceof LocationError && err.code === 'unavailable') {
-        setError('Your phone returned no location. Turn on Location + Wi-Fi, step near your doorway/outside, or paste a Google Maps Share link below.')
+        setError('Your phone browser returned no location fix indoors. Tap "Open Google Maps" below → tap your blue dot → Share → Copy → tap "Paste location" here.')
       } else {
         setError(err instanceof Error ? err.message : 'Could not read your location.')
       }
@@ -437,7 +437,7 @@ export function LocationCapturePage() {
             </div>
           ) : (
             <p className="cap-note">
-              <Crosshair size={15} /> Tap <b>Start GPS capture</b> (best outdoors or at your gate with Wi-Fi ON), or slide the map so your house sits under the <b>center pin</b>.
+              <Crosshair size={15} /> Stay indoors: tap <b>Start GPS capture</b>, slide the map under the <b>center pin</b>, or copy your exact indoor blue dot from <b>Google Maps</b> below.
             </p>
           )}
 
@@ -487,7 +487,7 @@ export function LocationCapturePage() {
 
           {isCoarseUnconfirmed && (
             <p className="cap-alert cap-bad" role="alert">
-              <b>±{fix?.accuracy} m is only an indoor cell-tower estimate:</b> step outside to your gate/road with <b>Wi-Fi turned ON</b> — this page is <b>still listening live</b> and will jump onto your road automatically! Or slide the map to place the center pin on your house.
+              <b>±{fix?.accuracy} m is a coarse cell-tower estimate:</b> web browsers like Edge cannot use Google’s indoor Wi-Fi database. Stay indoors — tap <b>Open Google Maps</b> below → tap your blue dot → <b>Share → Copy</b> → tap <b>Paste</b> here (or slide the map so your house sits under the center pin).
             </p>
           )}
 
@@ -560,23 +560,48 @@ export function LocationCapturePage() {
           </div>
 
           {phase !== 'sent' && (
-            <div className="cap-paste-row">
-              <input
-                value={pasteInput}
-                onChange={e => setPasteInput(e.target.value)}
-                onPaste={e => {
-                  const p = e.clipboardData.getData('text').trim()
-                  if (p && (extractMapsUrl(p) || parseInlineCoords(p))) {
-                    window.setTimeout(() => void resolvePasted(p), 40)
-                  }
-                }}
-                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void resolvePasted() } }}
-                placeholder="Or in Google Maps: tap blue dot → Share → Copy → Paste here"
-                aria-label="Paste Google Maps Share link"
-              />
-              <button type="button" className="wk-btn wk-ghost wk-small" disabled={resolvingLink || !pasteInput.trim()} onClick={() => void resolvePasted()}>
-                {resolvingLink ? <LoaderCircle size={14} className="spin" /> : <Search size={14} />} Pin
-              </button>
+            <div className="cap-indoor-gmaps">
+              <div className="wk-btn-row" style={{ marginBottom: 8 }}>
+                <a
+                  className="wk-btn wk-ghost wk-small"
+                  style={{ textDecoration: 'none' }}
+                  href="https://www.google.com/maps"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  1. Open Google Maps <ExternalLink size={12} />
+                </a>
+                <button
+                  type="button"
+                  className="wk-btn wk-ghost wk-small"
+                  onClick={async () => {
+                    try {
+                      const clip = (await navigator.clipboard.readText()).trim()
+                      if (clip) { setPasteInput(clip); await resolvePasted(clip) }
+                    } catch { /* user can paste manually into input */ }
+                  }}
+                >
+                  <ClipboardPaste size={13} /> 2. Paste from Google Maps
+                </button>
+              </div>
+              <div className="cap-paste-row">
+                <input
+                  value={pasteInput}
+                  onChange={e => setPasteInput(e.target.value)}
+                  onPaste={e => {
+                    const p = e.clipboardData.getData('text').trim()
+                    if (p && (extractMapsUrl(p) || parseInlineCoords(p))) {
+                      window.setTimeout(() => void resolvePasted(p), 40)
+                    }
+                  }}
+                  onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void resolvePasted() } }}
+                  placeholder="Or paste Google Maps Share link / coordinates here"
+                  aria-label="Paste Google Maps Share link"
+                />
+                <button type="button" className="wk-btn wk-ghost wk-small" disabled={resolvingLink || !pasteInput.trim()} onClick={() => void resolvePasted()}>
+                  {resolvingLink ? <LoaderCircle size={14} className="spin" /> : <Search size={14} />} Pin
+                </button>
+              </div>
             </div>
           )}
         </>

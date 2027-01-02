@@ -2,7 +2,7 @@
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { renderSVG } from 'uqr'
-import { CheckCircle2, Copy, Crosshair, ExternalLink, Layers, LoaderCircle, LocateFixed, MapPin, Search, Smartphone, Square, X } from 'lucide-react'
+import { CheckCircle2, ClipboardPaste, Copy, Crosshair, ExternalLink, Layers, LoaderCircle, LocateFixed, MapPin, Search, Smartphone, Square, X } from 'lucide-react'
 import {
   LocationError,
   capturePreciseLocation,
@@ -96,7 +96,7 @@ function decodePlusCode(rawCode: string, refLat: number, refLng: number): { lat:
 }
 
 function timezoneToCountry(tz?: string): string {
-  if (!tz) return ''
+  const effective = tz || (typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : '') || 'Africa/Lagos'
   const map: Record<string, string> = {
     'Africa/Lagos': 'ng',
     'Africa/Accra': 'gh',
@@ -105,7 +105,14 @@ function timezoneToCountry(tz?: string): string {
     'Europe/London': 'gb',
     'America/New_York': 'us',
   }
-  return map[tz] || ''
+  return map[effective] || ''
+}
+
+const COUNTRY_BBOX: Record<string, string> = {
+  ng: '2.66,4.27,14.68,13.89',
+  gh: '-3.26,4.73,1.20,11.18',
+  ke: '33.90,-4.72,41.91,5.03',
+  za: '16.45,-34.84,32.89,-22.12',
 }
 
 type HandoffSession = { id: string; url: string; expiresAt: number; qr: string }
@@ -406,43 +413,82 @@ export function SiteMapPicker({
     return callWorkspace<{ lat: number | null; lng: number | null; plusCode?: string | null }>('resolveMapLink', { url })
   }
 
-  const geocodeText = async (text: string): Promise<GeoResult[]> => {
+  const geocodeText = async (text: string, signal?: AbortSignal): Promise<GeoResult[]> => {
     const cc = countryCode ? `&countrycodes=${countryCode}` : ''
     try {
-      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5${cc}&q=${encodeURIComponent(text)}`, {
+      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=6${cc}&q=${encodeURIComponent(text)}`, {
         headers: { 'Accept-Language': 'en' },
+        signal,
       })
       if (res.ok) {
         const data = await res.json() as GeoResult[]
         if (Array.isArray(data) && data.length > 0) return data
       }
-    } catch { /* try Photon fallback */ }
+    } catch {
+      if (signal?.aborted) return []
+    }
 
     try {
       const center = mapRef.current?.getCenter()
       const bias = center ? `&lat=${center.lat.toFixed(4)}&lon=${center.lng.toFixed(4)}` : ''
-      const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(text)}&limit=6&lang=en${bias}`)
+      const bbox = countryCode && COUNTRY_BBOX[countryCode] ? `&bbox=${COUNTRY_BBOX[countryCode]}` : ''
+      const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(text)}&limit=8&lang=en${bbox}${bias}`, { signal })
       if (res.ok) {
         const json = await res.json() as {
           features?: Array<{
             geometry?: { coordinates?: [number, number] }
-            properties?: { name?: string; street?: string; district?: string; city?: string; state?: string; country?: string; countrycode?: string }
+            properties?: { name?: string; street?: string; district?: string; city?: string; county?: string; state?: string; country?: string; countrycode?: string }
           }>
         }
+        // Strictly enforce country match when countryCode is known so Nigerian searches never show Canada or Nairobi.
         const feats = (json.features || []).filter(f =>
-          !countryCode || !f.properties?.countrycode || f.properties.countrycode.toLowerCase() === countryCode,
+          !countryCode || (f.properties?.countrycode && f.properties.countrycode.toLowerCase() === countryCode),
         )
         return feats
           .filter(f => Array.isArray(f.geometry?.coordinates))
           .map(f => {
             const p = f.properties || {}
             const [lon, lat] = f.geometry!.coordinates!
-            const label = [p.name, p.street, p.district, p.city, p.state, p.country].filter(Boolean).join(', ')
+            const label = [p.name, p.street, p.district || p.county, p.city, p.state].filter(Boolean).join(', ')
             return { display_name: label, lat: String(lat), lon: String(lon) }
           })
       }
     } catch { /* ignore */ }
     return []
+  }
+
+  // Live as-you-type autocomplete for Nigerian streets & areas (skips links/coords/Plus Codes).
+  useEffect(() => {
+    const q = query.trim()
+    if (q.length < 3 || extractMapsUrl(q) || parseCoordinatesOrMapsLink(q) || PLUS_CODE_RE.test(q)) {
+      return
+    }
+    const ctrl = new AbortController()
+    const t = window.setTimeout(async () => {
+      const hits = await geocodeText(q, ctrl.signal)
+      if (!ctrl.signal.aborted && hits.length > 0) setResults(hits)
+    }, 320)
+    return () => {
+      ctrl.abort()
+      window.clearTimeout(t)
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, countryCode])
+
+  const pasteFromClipboard = async () => {
+    setSearchError('')
+    try {
+      if (!navigator.clipboard?.readText) throw new Error('manual')
+      const clip = (await navigator.clipboard.readText()).trim()
+      if (!clip) {
+        setSearchError('Your clipboard is empty. In Google Maps, right-click your building roof and click the coordinates (or tap Share → Copy on phone), then click Paste location.')
+        return
+      }
+      setQuery(clip)
+      await searchAddress(clip)
+    } catch {
+      setSearchError('Click inside the search box below and press Ctrl+V (or long-press → Paste) to paste what you copied from Google Maps.')
+    }
   }
 
   const searchAddress = async (overrideQuery?: string) => {
@@ -535,11 +581,11 @@ export function SiteMapPicker({
       }
     }
 
-    setSearching(true)
+      setSearching(true)
     try {
       const data = await geocodeText(q)
       if (data.length === 0) {
-        setSearchError('Not found on OpenStreetMap. Paste your Google Maps share link (maps.app.goo.gl/…), Plus Code + city, or lat, lng.')
+        setSearchError('That landmark/school is not listed in OpenStreetMap yet. Click "1. Open Google Maps" below, find it there, copy your building’s coordinates or Share link, and click "2. Paste location".')
       } else {
         setResults(data)
       }
@@ -670,15 +716,15 @@ export function SiteMapPicker({
         if (desktop) {
           setPinSource({
             tone: 'warn',
-            label: `This computer reported ${formatAccuracy(fix.accuracy)} (Wi-Fi / ISP estimate, not real GPS), so no pin was set. Scan the QR code below with your phone inside the office.`,
+            label: `This computer reported ${formatAccuracy(fix.accuracy)} (ISP / Wi-Fi estimate, not real GPS), so no pin was set. Stay at your desk: click "1. Open Google Maps" → right-click your roof → click the coordinates → click "2. Paste location".`,
           })
-          if (token && organizationId && handoffState === 'idle') void startPhoneCapture()
         } else {
+          setAimMode(true)
           setPinSource({
             tone: 'warn',
             label: fix.coarseOnly
               ? preciseLocationHelp()
-              : `Only ${formatAccuracy(fix.accuracy)} so far — pin not saved. Step near the entrance/window for 15 seconds and tap My GPS again, or paste a Google Maps Share link.`,
+              : `Indoor signal is wide (${formatAccuracy(fix.accuracy)}) — pin not saved yet. Slide the map under the center pin to your building, or tap "1. Open Google Maps" → Share → Copy → "2. Paste location".`,
           })
         }
       }
@@ -700,8 +746,31 @@ export function SiteMapPicker({
     }
   }
 
+  const gmapsCenterLat = hasCoords ? parsedLat : mapRef.current?.getCenter().lat ?? VIEW_LAT
+  const gmapsCenterLng = hasCoords ? parsedLng : mapRef.current?.getCenter().lng ?? VIEW_LNG
+  const openGoogleMapsUrl = `https://www.google.com/maps/@${gmapsCenterLat.toFixed(5)},${gmapsCenterLng.toFixed(5)},16z/data=!3m1!1e3`
+
   return (
     <div className="map-picker">
+      <div className="indoor-desk-bar">
+        <div className="indoor-desk-copy">
+          <b>Indoors at your desk? Pin your exact roof in 2 clicks (~1 m):</b>
+          <small>
+            {desktop
+              ? '1) Open Google Maps Satellite → right-click your exact building → click the top coordinate numbers to copy. 2) Click Paste location.'
+              : '1) Open Google Maps → tap your blue dot (or long-press your building) → Share → Copy. 2) Tap Paste location.'}
+          </small>
+        </div>
+        <div className="wk-btn-row">
+          <a className="wk-btn wk-small" style={{ textDecoration: 'none' }} href={openGoogleMapsUrl} target="_blank" rel="noreferrer">
+            1. Open Google Maps <ExternalLink size={13} />
+          </a>
+          <button type="button" className="wk-btn wk-ghost wk-small" onClick={() => void pasteFromClipboard()}>
+            <ClipboardPaste size={14} /> 2. Paste location
+          </button>
+        </div>
+      </div>
+
       <div className="map-search-row">
         <div className="map-search-wrap">
           <input
@@ -889,7 +958,7 @@ export function SiteMapPicker({
           </>
         ) : (
           <span className="wk-hint" style={{ margin: 0 }}>
-            No pin set yet. {desktop ? <>Click <b>Capture with phone</b> to scan a QR code, or paste a <b>Google Maps share link</b>.</> : <>Tap <b>My GPS</b> or paste a <b>Google Maps share link</b>.</>}
+            No pin set yet. Use <b>1. Open Google Maps → 2. Paste location</b> above (works 100% indoors on any laptop or phone), search your street, or use <b>Aim crosshair</b>.
           </span>
         )}
       </div>

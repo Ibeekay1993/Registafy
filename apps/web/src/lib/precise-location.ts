@@ -197,12 +197,12 @@ export function formatAccuracy(m: number): string {
 export function preciseLocationHelp(): string {
   const p = platformHint()
   if (p === 'android') {
-    return 'Why ±500 m? Either Wi-Fi is off indoors or Precise Location is off. Fix: turn ON Wi-Fi (helps phone location even without connecting), step outside or near your gate for 10s, and check the browser lock icon → Permissions → Location → Precise location ON.'
+    return 'Indoors, web browsers (especially Edge) often only see the nearest cell tower (±500 m), unlike the Google Maps app which uses Google’s indoor Wi-Fi database. Stay indoors: tap "Open Google Maps" below → tap your blue dot → Share → Copy → tap "Paste location" here (or turn on Wi-Fi + Precise location in Chrome).'
   }
   if (p === 'ios') {
-    return 'Why ±500 m? Either Wi-Fi is off indoors or Precise Location is off. Turn ON Wi-Fi, step near your doorway/outside for 10s, and check iPhone Settings → Privacy & Security → Location Services → Safari/Chrome → Precise Location ON.'
+    return 'Indoors, mobile browsers often fall back to cell towers (±500 m) when Precise Location or Wi-Fi is off. Stay indoors: tap "Open Google Maps" below → tap your blue dot → Share → Copy → tap "Paste location" here.'
   }
-  return 'This computer has no GPS chip, so it can only estimate from your internet provider or Wi-Fi (hundreds of metres off). Use "Capture with phone" instead.'
+  return 'Laptops & desktops have no GPS chip, so browsers only estimate from your internet provider or Wi-Fi. Stay at your desk: click "Open Google Maps" → right-click your building roof → click the coordinates to copy → click "Paste location".'
 }
 
 export type LivePlaceLabel = {

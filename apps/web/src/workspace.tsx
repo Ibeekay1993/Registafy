@@ -853,29 +853,22 @@ function Sites({ ctx }: { ctx: Ctx }) {
       {canManage && (
         <Card title="Set office location & geofence">
           <details className="map-guide">
-            <summary>How to get an exact pin inside Registafy (on laptop or phone)</summary>
+            <summary>Why laptops &amp; mobile browsers differ indoors — and how to pin from your desk</summary>
             <div className="map-guide-grid">
               <div>
-                <b>On a laptop · Capture with phone (QR)</b>
+                <b>Best indoors (Laptop or Phone · ~1 m)</b>
                 <ol>
-                  <li>Click <b>Capture with phone</b> below to show a QR code.</li>
-                  <li>Scan it with your phone camera (no sign-in needed on the phone).</li>
-                  <li>Tap <b>Start GPS capture → Send to computer</b> — the pin lands here automatically.</li>
+                  <li>Click <b>1. Open Google Maps</b> below (Google Maps uses Google’s indoor Wi-Fi router database &amp; latest satellite roofs).</li>
+                  <li><b>Laptop:</b> right-click your exact building → click the top coordinates. <b>Phone:</b> tap your blue dot → <b>Share → Copy</b>.</li>
+                  <li>Click <b>2. Paste location</b> — it pins your exact building without leaving your chair.</li>
                 </ol>
               </div>
               <div>
-                <b>On a phone · My GPS (multi-reading lock)</b>
+                <b>Visual aiming inside Registafy</b>
                 <ol>
-                  <li>Stand at your office and tap <b>My GPS</b>.</li>
-                  <li>Hold still for 7–10s while Registafy averages your phone’s GPS readings.</li>
-                  <li>Tap <b>Verify on Google Maps</b> below if you want to confirm the exact roof.</li>
-                </ol>
-              </div>
-              <div>
-                <b>Any device · Paste Google Maps link</b>
-                <ol>
-                  <li>In Google Maps, tap your blue dot or building → <b>Share → Copy</b>.</li>
-                  <li>Paste the <code>maps.app.goo.gl</code> link into the search box — it pins instantly.</li>
+                  <li>Type your street or area in the search box (live Nigeria suggestions appear as you type).</li>
+                  <li>Click <b>Aim crosshair</b> and slide the map so your building sits under the center pin (live street name updates at the top).</li>
+                  <li>Click <b>Lock pin here</b>.</li>
                 </ol>
               </div>
             </div>
