@@ -35,6 +35,7 @@ function preloadWorkspace() {
   return workspaceModulePromise
 }
 const WorkspaceApp = lazy(preloadWorkspace)
+const LocationCapturePage = lazy(() => import('./LocationCapture').then(m => ({ default: m.LocationCapturePage })))
 
 const ACCESS_CACHE_PREFIX = 'registafy_access_v1:'
 const ACCESS_CACHE_TTL_MS = 5 * 60 * 1000
@@ -110,10 +111,12 @@ type Page =
   | 'privacy'
   | 'org-login'
   | 'dashboard'
+  | 'capture-location'
 
 function resolvePage(pathname: string, hostname: string): Page {
   const path = pathname.replace(/\/+$/, '') || '/'
   if (path === '/privacy') return 'privacy'
+  if (path === '/capture-location') return 'capture-location'
   if (path === '/accept-invite' || path === '/invite' || path === '/join') return 'accept-invite'
   if (path === '/workspace/create') return 'workspace-create'
   if (path === '/workspace/sign-up' || path === '/workspace/signup' || path === '/workspace/register') return 'workspace-signup'
@@ -1648,6 +1651,13 @@ export default function App() {
   }, [])
   const page = useMemo(() => resolvePage(window.location.pathname, window.location.hostname), [locationKey])
   if (page === 'privacy') return <PrivacyPage />
+  if (page === 'capture-location') {
+    return (
+      <Suspense fallback={<FullPageLoader label="Opening location capture" />}>
+        <LocationCapturePage />
+      </Suspense>
+    )
+  }
   if (page === 'accept-invite') return <AcceptInvitePage />
   if (page === 'employee-invite-only') return <EmployeeInviteOnlyPage />
   if (page === 'workspace-create') return <WorkspaceCreatePage />

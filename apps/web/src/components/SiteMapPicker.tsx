@@ -1,7 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+﻿import { useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { CheckCircle2, ExternalLink, Layers, LoaderCircle, LocateFixed, Search, Square, X } from 'lucide-react'
+import { renderSVG } from 'uqr'
+import { CheckCircle2, Copy, ExternalLink, Layers, LoaderCircle, LocateFixed, Search, Smartphone, Square, X } from 'lucide-react'
+import {
+  LocationError,
+  capturePreciseLocation,
+  formatAccuracy,
+  isLikelyDesktop,
+  preciseLocationHelp,
+} from '../lib/precise-location'
 
 type GeoResult = {
   display_name: string
@@ -31,7 +39,6 @@ function decodePlusCode(rawCode: string, refLat: number, refLng: number): { lat:
 
   let full = `${before}+${after}`
   if (before.length < 8) {
-    // Recover missing prefix from reference location (official OLC nearest-area recovery).
     let lat = Math.min(Math.max(refLat, -90), 90) + 90
     let lng = refLng + 180
     while (lng < 0) lng += 360
@@ -75,7 +82,6 @@ function decodePlusCode(rawCode: string, refLat: number, refLng: number): { lat:
   let outLat = lat - 90 + latRes / 2
   let outLng = lng - 180 + lngRes / 2
 
-  // Snap to nearest cell around reference coordinate for short codes (boundary safety).
   if (before.length < 8) {
     const cellRes = Math.pow(20, 2 - before.length / 2)
     const half = cellRes / 2
@@ -112,6 +118,8 @@ function timezoneToCountry(tz?: string): string {
   return map[tz] || ''
 }
 
+type HandoffSession = { id: string; url: string; expiresAt: number; qr: string }
+
 export function SiteMapPicker({
   token,
   organizationId,
@@ -139,36 +147,37 @@ export function SiteMapPicker({
   const markerRef = useRef<L.Marker | null>(null)
   const circleRef = useRef<L.Circle | null>(null)
   const accCircleRef = useRef<L.Circle | null>(null)
-  const watchIdRef = useRef<number | null>(null)
-  const timerRef = useRef<number | null>(null)
+  const gpsAbortRef = useRef<AbortController | null>(null)
+  const lastCapturedRef = useRef('')
   const lastGeoAtRef = useRef(0)
   const skipNextPanRef = useRef(false)
   const onPickRef = useRef(onPick)
   onPickRef.current = onPick
 
+  const desktop = useMemo(() => isLikelyDesktop(), [])
   const countryCode = timezoneToCountry(timezone)
 
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
   const [geocoding, setGeocoding] = useState(false)
   const [locating, setLocating] = useState(false)
-  const [satellite, setSatellite] = useState(true) // Satellite makes exact rooftop pinning obvious in areas without street numbers.
+  const [satellite, setSatellite] = useState(true)
   const [results, setResults] = useState<GeoResult[]>([])
   const [searchError, setSearchError] = useState('')
   const [pinSource, setPinSource] = useState<{ tone: 'ok' | 'warn'; label: string } | null>(null)
+  const [handoff, setHandoff] = useState<HandoffSession | null>(null)
+  const [handoffState, setHandoffState] = useState<'idle' | 'creating' | 'waiting' | 'expired'>('idle')
+  const [handoffReceived, setHandoffReceived] = useState(false)
+  const [copiedHandoff, setCopiedHandoff] = useState(false)
 
   const parsedLat = Number(latitude)
   const parsedLng = Number(longitude)
   const hasCoords = latitude.trim() !== '' && longitude.trim() !== '' && Number.isFinite(parsedLat) && Number.isFinite(parsedLng)
 
   const stopWatch = () => {
-    if (watchIdRef.current !== null && navigator.geolocation) {
-      navigator.geolocation.clearWatch(watchIdRef.current)
-      watchIdRef.current = null
-    }
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current)
-      timerRef.current = null
+    if (gpsAbortRef.current) {
+      gpsAbortRef.current.abort()
+      gpsAbortRef.current = null
     }
     setLocating(false)
   }
@@ -208,7 +217,6 @@ export function SiteMapPicker({
     }
   }
 
-  // Throttled Nominatim reverse geocoding (respects 1 req/sec policy, strips unrelated POI names).
   const reverseGeocode = async (lat: number, lng: number) => {
     const now = Date.now()
     if (now - lastGeoAtRef.current < 1100) return
@@ -232,12 +240,12 @@ export function SiteMapPicker({
 
   const applyPin = (lat: number, lng: number, opts?: { address?: string; source?: { tone: 'ok' | 'warn'; label: string }; zoom?: number; skipReverse?: boolean }) => {
     if (accCircleRef.current) { accCircleRef.current.remove(); accCircleRef.current = null }
+    const map = mapRef.current
+    if (map) map.invalidateSize()
     ensurePinAndCircle(lat, lng)
     if (opts?.source) setPinSource(opts.source)
-    // Prevent the reactive panTo effect from cancelling setView(..., zoom) right after applyPin.
     skipNextPanRef.current = true
     onPickRef.current({ lat, lng, ...(opts?.address ? { address: opts.address } : {}) })
-    const map = mapRef.current
     if (map) {
       if (opts?.zoom) {
         map.setView([lat, lng], Math.max(map.getZoom(), opts.zoom), { animate: true })
@@ -285,10 +293,10 @@ export function SiteMapPicker({
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
+    const el = containerRef.current
     const startLat = hasCoords ? parsedLat : VIEW_LAT
     const startLng = hasCoords ? parsedLng : VIEW_LNG
-    const map = L.map(containerRef.current, { scrollWheelZoom: true, maxZoom: 20 }).setView([startLat, startLng], hasCoords ? 18 : 12)
-    // Dedicated pane above imagery (200) but below geofence circle (400) and blue pin (600).
+    const map = L.map(el, { scrollWheelZoom: true, maxZoom: 20 }).setView([startLat, startLng], hasCoords ? 18 : 12)
     const satLabelsPane = map.createPane('satLabelsPane')
     satLabelsPane.style.zIndex = '250'
     satLabelsPane.style.pointerEvents = 'none'
@@ -297,12 +305,18 @@ export function SiteMapPicker({
     mountBaseLayers(map, satellite)
     if (hasCoords) ensurePinAndCircle(parsedLat, parsedLng)
 
+    const ro = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => map.invalidateSize())
+      : null
+    ro?.observe(el)
+
     map.on('click', (e: L.LeafletMouseEvent) => {
       stopWatch()
       applyPin(e.latlng.lat, e.latlng.lng, { source: { tone: 'ok', label: 'Manual pin · drag anytime to adjust' } })
     })
 
     return () => {
+      ro?.disconnect()
       stopWatch()
       map.remove()
       mapRef.current = null
@@ -357,18 +371,21 @@ export function SiteMapPicker({
     return m ? m[0].replace(/[),.;!]+$/, '') : null
   }
 
-  const resolveShortMapsLink = async (url: string): Promise<{ lat: number | null; lng: number | null; plusCode?: string | null } | null> => {
-    if (!token || !organizationId) return null
+  const callWorkspace = async <T,>(action: string, params: Record<string, unknown>): Promise<T> => {
+    if (!token || !organizationId) throw new Error('Sign in again to use this feature.')
     const res = await fetch('/api/workspace', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ organizationId, action: 'resolveMapLink', params: { url } }),
+      body: JSON.stringify({ organizationId, action, params }),
     })
-    const body = await res.json().catch(() => ({})) as { ok?: boolean; error?: string; data?: { lat: number | null; lng: number | null; plusCode?: string | null } }
-    if (!res.ok || !body.ok || !body.data) {
-      throw new Error(body.error || 'Could not open that Google Maps link.')
-    }
-    return body.data
+    const body = await res.json().catch(() => ({})) as { ok?: boolean; error?: string; data?: T }
+    if (!res.ok || !body.ok) throw new Error(body.error || 'Request failed.')
+    return body.data as T
+  }
+
+  const resolveShortMapsLink = async (url: string): Promise<{ lat: number | null; lng: number | null; plusCode?: string | null } | null> => {
+    if (!token || !organizationId) return null
+    return callWorkspace<{ lat: number | null; lng: number | null; plusCode?: string | null }>('resolveMapLink', { url })
   }
 
   const geocodeText = async (text: string): Promise<GeoResult[]> => {
@@ -383,7 +400,6 @@ export function SiteMapPicker({
       }
     } catch { /* try Photon fallback */ }
 
-    // Photon fallback (much better partial/landmark matching for Nigerian schools & streets).
     try {
       const center = mapRef.current?.getCenter()
       const bias = center ? `&lat=${center.lat.toFixed(4)}&lon=${center.lng.toFixed(4)}` : ''
@@ -416,7 +432,6 @@ export function SiteMapPicker({
     if (q.length < 3) return
     setSearchError(''); setResults([])
 
-    // 1. Exact pasted coordinates or full Google Maps link (highest accuracy, instant)
     const parsed = parseCoordinatesOrMapsLink(q)
     if (parsed) {
       stopWatch()
@@ -427,7 +442,6 @@ export function SiteMapPicker({
       return
     }
 
-    // 2. Short Google Maps share link (https://maps.app.goo.gl/... or goo.gl/maps/...)
     const mapsUrl = extractMapsUrl(q)
     if (mapsUrl) {
       stopWatch()
@@ -465,7 +479,6 @@ export function SiteMapPicker({
       return
     }
 
-    // 3. Google Plus Code (e.g. "XXXX+XXX, Area, City" or full 8-char code)
     const plusMatch = q.match(PLUS_CODE_RE)
     if (plusMatch) {
       stopWatch()
@@ -494,7 +507,7 @@ export function SiteMapPicker({
         if (decoded) {
           applyPin(decoded.lat, decoded.lng, {
             ...(locality ? { address: locality.slice(0, 180) } : {}),
-            source: { tone: 'ok', label: `Plus Code ${plusMatch[0].toUpperCase()} pinned — tap "Verify in Google Maps" below to double-check your roof.` },
+            source: { tone: 'ok', label: `Plus Code ${plusMatch[0].toUpperCase()} pinned — tap "Verify on Google Maps" below to double-check your roof.` },
             zoom: 19,
           })
           return
@@ -504,12 +517,11 @@ export function SiteMapPicker({
       }
     }
 
-    // 4. Street / landmark search biased to the organisation's country
     setSearching(true)
     try {
       const data = await geocodeText(q)
       if (data.length === 0) {
-        setSearchError('Not found on OpenStreetMap. Paste your Google Maps share link (maps.app.goo.gl/…), Plus Code, or lat, lng.')
+        setSearchError('Not found on OpenStreetMap. Paste your Google Maps share link (maps.app.goo.gl/…), Plus Code + city, or lat, lng.')
       } else {
         setResults(data)
       }
@@ -518,162 +530,156 @@ export function SiteMapPicker({
     }
   }
 
-  const useDeviceGps = () => {
+  const drawAccuracyHalo = (lat: number, lng: number, acc: number, isGood: boolean) => {
+    const map = mapRef.current
+    if (!map) return
+    if (accCircleRef.current) accCircleRef.current.remove()
+    accCircleRef.current = L.circle([lat, lng], {
+      radius: Math.min(Math.max(acc, 5), 5000),
+      color: isGood ? '#2563eb' : '#d97706',
+      weight: 1.5,
+      dashArray: isGood ? undefined : '4 4',
+      fillColor: isGood ? '#2563eb' : '#d97706',
+      fillOpacity: isGood ? 0.1 : 0.07,
+    }).addTo(map)
+  }
+
+  // ---------- Phone handoff (laptops have no GPS chip) ----------
+  const startPhoneCapture = async () => {
     setSearchError('')
-    if (!navigator.geolocation) {
-      setSearchError('Location is not available in this browser.')
-      return
+    setCopiedHandoff(false)
+    setHandoffState('creating')
+    try {
+      const d = await callWorkspace<{ id: string; captureUrl: string; expiresAt: string | null }>('createLocationCapture', {})
+      const svg = renderSVG(d.captureUrl, { ecc: 'M', border: 2, pixelSize: 6 })
+      lastCapturedRef.current = ''
+      setHandoff({
+        id: d.id,
+        url: d.captureUrl,
+        expiresAt: d.expiresAt ? Date.parse(d.expiresAt) : Date.now() + 15 * 60_000,
+        qr: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
+      })
+      setHandoffReceived(false)
+      setHandoffState('waiting')
+    } catch (err) {
+      setHandoffState('idle')
+      setSearchError(err instanceof Error ? err.message : 'Could not start phone capture.')
     }
+  }
+
+  useEffect(() => {
+    if (!handoff || handoffState !== 'waiting') return
+    let stopped = false
+    let timer: number | null = null
+    const tick = async () => {
+      if (stopped) return
+      if (Date.now() > handoff.expiresAt) { setHandoffState('expired'); return }
+      try {
+        const r = await callWorkspace<{ status: string; latitude?: number | string; longitude?: number | string; accuracy_m?: number | string; samples?: number; captured_at?: string }>(
+          'getLocationCapture',
+          { captureId: handoff.id },
+        )
+        if (stopped) return
+        if (r?.status === 'captured' && r.captured_at && r.captured_at !== lastCapturedRef.current) {
+          lastCapturedRef.current = r.captured_at
+          const acc = Number(r.accuracy_m)
+          applyPin(Number(r.latitude), Number(r.longitude), {
+            zoom: 19,
+            source: { tone: 'ok', label: `Received from your phone (GPS ${formatAccuracy(acc)}, ${r.samples ?? 1} readings). Confirm the pin is on your building, then save.` },
+          })
+          setHandoffReceived(true)
+        } else if (r?.status === 'expired' || r?.status === 'not_found') {
+          setHandoffState('expired')
+          return
+        }
+      } catch { /* transient network error: keep polling */ }
+      if (!stopped) timer = window.setTimeout(() => void tick(), 2500)
+    }
+    void tick()
+    return () => { stopped = true; if (timer !== null) window.clearTimeout(timer) }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handoff, handoffState])
+
+  const closeHandoff = () => {
+    setHandoff(null)
+    setHandoffState('idle')
+    setHandoffReceived(false)
+  }
+
+  // ---------- Device GPS (precise engine: fresh readings, averaged, outliers removed) ----------
+  const useDeviceGps = async () => {
+    setSearchError('')
+    setResults([])
     stopWatch()
+    const ctrl = new AbortController()
+    gpsAbortRef.current = ctrl
     setLocating(true)
-    setPinSource({ tone: 'ok', label: 'Finding your device location…' })
+    setPinSource({
+      tone: 'ok',
+      label: desktop ? 'Checking this computer’s location…' : 'Locking GPS… hold your phone still for a few seconds.',
+    })
+    try {
+      const fix = await capturePreciseLocation({
+        minMs: desktop ? 3000 : 7000,
+        maxMs: desktop ? 10000 : 25000,
+        targetAccuracy: desktop ? 40 : 12,
+        signal: ctrl.signal,
+        onProgress: p => {
+          drawAccuracyHalo(p.lat, p.lng, p.accuracy, p.accuracy <= 80)
+          const map = mapRef.current
+          if (map) {
+            map.invalidateSize()
+            const z = p.accuracy <= 30 ? 19 : p.accuracy <= 100 ? 18 : p.accuracy <= 500 ? 16 : 13
+            map.setView([p.lat, p.lng], z, { animate: true })
+          }
+          setPinSource({
+            tone: p.accuracy <= 35 ? 'ok' : 'warn',
+            label: `Locking GPS… ${formatAccuracy(p.accuracy)} · ${p.samples} reading${p.samples === 1 ? '' : 's'} · ${Math.round(p.elapsedMs / 1000)}s`,
+          })
+        },
+      })
 
-    let bestAcc = Infinity
-    let bestCoords: { lat: number; lng: number } | null = null
-    let finished = false
-    let stage1Done = false
-    let stage2Done = false
-    let lastErrCode = 0
-
-    const showFinalError = () => {
-      finished = true
-      stopWatch()
-      setPinSource(null)
-      if (lastErrCode === 1) {
-        setSearchError('Location permission is blocked in this browser. Tap the lock icon in your address bar → Location → Allow, then tap My GPS again.')
-      } else if (lastErrCode === 2) {
-        setSearchError('Your device returned no location fix (check Location + Google Location Accuracy on phone, or Windows Location Services on PC). Fastest option: in Google Maps tap Share → Copy and paste the link above.')
-      } else {
-        setSearchError('Location took too long to respond. In Google Maps, tap Share → Copy and paste the link above (~3 seconds, exact to ~1 m).')
-      }
-    }
-
-    const maybeFailBoth = () => {
-      if (finished) return
-      if (stage1Done && stage2Done) {
-        if (bestCoords) finalize(bestAcc)
-        else showFinalError()
-      }
-    }
-
-    const drawAccuracyHalo = (lat: number, lng: number, acc: number, isGood: boolean) => {
-      const map = mapRef.current
-      if (!map) return
-      if (accCircleRef.current) accCircleRef.current.remove()
-      accCircleRef.current = L.circle([lat, lng], {
-        radius: Math.min(Math.max(acc, 10), 5000),
-        color: isGood ? '#2563eb' : '#d97706',
-        weight: 1.5,
-        dashArray: isGood ? undefined : '4 4',
-        fillColor: isGood ? '#2563eb' : '#d97706',
-        fillOpacity: isGood ? 0.08 : 0.07,
-      }).addTo(map)
-    }
-
-    const handleReading = (pos: GeolocationPosition, source: 'fused' | 'gps') => {
-      if (finished) return
-      const acc = pos.coords.accuracy || 9999
-      const fmt = acc >= 1000 ? `±${(acc / 1000).toFixed(1)} km` : `±${Math.round(acc)} m`
-      const isBetter = acc < bestAcc
-      if (!isBetter) return
-      bestAcc = acc
-      bestCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude }
-
-      if (acc <= 120) {
-        // Show the real fused/GPS pin immediately (like Google Maps!) and keep refining quietly.
-        applyPin(bestCoords.lat, bestCoords.lng, {
-          source: {
-            tone: 'ok',
-            label: acc <= 25
-              ? `Location locked (${fmt}) — drag the blue dot onto your roof if needed.`
-              : `Located (${fmt}) — refining… Drag the blue dot onto your roof if needed.`,
-          },
-          zoom: acc <= 60 ? 19 : 18,
-          skipReverse: source === 'fused' && acc > 50,
-        })
-        if (acc > 25) drawAccuracyHalo(bestCoords.lat, bestCoords.lng, acc, true)
-        if (acc <= 25) finalize(acc)
-      } else {
-        // Coarse ISP/tower reading (> 120 m): pan near it for orientation, DO NOT save a wrong pin.
-        if (mapRef.current && acc <= 50000) {
-          mapRef.current.setView([bestCoords.lat, bestCoords.lng], acc <= 400 ? 17 : 14, { animate: true })
-        }
-        drawAccuracyHalo(bestCoords.lat, bestCoords.lng, acc, false)
-        setPinSource({
-          tone: 'warn',
-          label: `Approximate network location (${fmt}) — refining…`,
-        })
-      }
-    }
-
-    const finalize = (finalAcc: number) => {
-      if (finished) return
-      finished = true
-      stopWatch()
-      if (!Number.isFinite(finalAcc) || !bestCoords) {
-        setPinSource({
-          tone: 'warn',
-          label: 'Could not read your location. In Google Maps, tap Share → Copy and paste the link right into the box above.',
-        })
-        return
-      }
-      const fmt = finalAcc >= 1000 ? `±${(finalAcc / 1000).toFixed(1)} km` : `±${Math.round(finalAcc)} m`
-      if (finalAcc <= 120) {
-        if (accCircleRef.current) { accCircleRef.current.remove(); accCircleRef.current = null }
-        applyPin(bestCoords.lat, bestCoords.lng, {
-          source: { tone: 'ok', label: `Device location locked (${fmt}) — drag the blue dot onto your exact roof if needed.` },
+      if (fix.accuracy <= 80 && !fix.coarseOnly) {
+        applyPin(fix.lat, fix.lng, {
           zoom: 19,
+          source: fix.accuracy <= 20
+            ? { tone: 'ok', label: `GPS locked ${formatAccuracy(fix.accuracy)} (averaged ${fix.goodSamples} readings). Drag the pin onto your exact roof if needed.` }
+            : { tone: 'warn', label: `GPS ${formatAccuracy(fix.accuracy)} — confirm the pin is on your building and drag it if needed.` },
         })
+        if (fix.accuracy > 20) drawAccuracyHalo(fix.lat, fix.lng, fix.accuracy, true)
       } else {
-        setPinSource({
-          tone: 'warn',
-          label: `Only approximate network location (${fmt}) was returned — pin not saved. In Google Maps, tap Share → Copy and paste the link above.`,
-        })
+        drawAccuracyHalo(fix.lat, fix.lng, fix.accuracy, false)
+        if (desktop) {
+          setPinSource({
+            tone: 'warn',
+            label: `This computer reported ${formatAccuracy(fix.accuracy)} (Wi-Fi / ISP estimate, not real GPS), so no pin was set. Scan the QR code below with your phone inside the office.`,
+          })
+          if (token && organizationId && handoffState === 'idle') void startPhoneCapture()
+        } else {
+          setPinSource({
+            tone: 'warn',
+            label: fix.coarseOnly
+              ? preciseLocationHelp()
+              : `Only ${formatAccuracy(fix.accuracy)} so far — pin not saved. Step near the entrance/window for 15 seconds and tap My GPS again, or paste a Google Maps Share link.`,
+          })
+        }
       }
+    } catch (err) {
+      if (err instanceof LocationError && err.code === 'aborted') {
+        setPinSource(null)
+      } else if (err instanceof LocationError && err.code === 'denied') {
+        setPinSource(null)
+        setSearchError('Location is blocked for this site. Tap the lock icon next to the address bar → Location → Allow, then tap My GPS again.')
+      } else {
+        setPinSource(null)
+        setSearchError(desktop
+          ? 'This computer could not provide an exact GPS fix. Click "Capture with phone" to scan a QR code on your phone.'
+          : 'Your phone returned no location. Turn on Location (and Google Location Accuracy on Android), then tap My GPS again.')
+      }
+    } finally {
+      gpsAbortRef.current = null
+      setLocating(false)
     }
-
-    // Stage 1: Instant cached/fused OS location (same fast path Google Maps uses on phones).
-    navigator.geolocation.getCurrentPosition(
-      pos => {
-        stage1Done = true
-        handleReading(pos, 'fused')
-      },
-      err => {
-        stage1Done = true
-        lastErrCode = err.code || lastErrCode
-        if (err.code === err.PERMISSION_DENIED) {
-          showFinalError()
-          return
-        }
-        maybeFailBoth()
-      },
-      { enableHighAccuracy: false, timeout: 6000, maximumAge: 60000 },
-    )
-
-    // Stage 2: High-accuracy refinement stream (transient errors do NOT kill Stage 1).
-    watchIdRef.current = navigator.geolocation.watchPosition(
-      pos => handleReading(pos, 'gps'),
-      err => {
-        if (finished) return
-        lastErrCode = err.code || lastErrCode
-        if (err.code === err.PERMISSION_DENIED) {
-          showFinalError()
-          return
-        }
-        stage2Done = true
-        if (err.code === err.TIMEOUT && bestCoords) {
-          finalize(bestAcc)
-          return
-        }
-        maybeFailBoth()
-      },
-      { enableHighAccuracy: true, timeout: 14000, maximumAge: 15000 },
-    )
-
-    timerRef.current = window.setTimeout(() => {
-      if (bestCoords) finalize(bestAcc)
-      else showFinalError()
-    }, 15000)
   }
 
   return (
@@ -702,19 +708,74 @@ export function SiteMapPicker({
         <button type="button" className="wk-btn wk-ghost" disabled={searching} onClick={() => void searchAddress()}>
           {searching ? <LoaderCircle size={15} className="spin" /> : <Search size={15} />} Search
         </button>
+        {desktop && token && organizationId && (
+          <button type="button" className="wk-btn" disabled={handoffState === 'creating'} onClick={() => void startPhoneCapture()}>
+            {handoffState === 'creating' ? <LoaderCircle size={15} className="spin" /> : <Smartphone size={15} />} Capture with phone
+          </button>
+        )}
         {locating ? (
           <button type="button" className="wk-btn wk-ghost" onClick={stopWatch}>
             <Square size={13} /> Stop
           </button>
         ) : (
-          <button type="button" className="wk-btn" onClick={useDeviceGps}>
-            <LocateFixed size={15} /> My GPS
+          <button type="button" className={`wk-btn ${desktop && token && organizationId ? 'wk-ghost' : ''}`} onClick={() => void useDeviceGps()}>
+            <LocateFixed size={15} /> {desktop ? 'This computer' : 'My GPS'}
           </button>
         )}
         <button type="button" className="wk-btn wk-ghost" onClick={() => setSatellite(s => !s)} title="Toggle Satellite view">
           <Layers size={15} /> {satellite ? 'Street' : 'Satellite'}
         </button>
       </div>
+
+      {handoff && handoffState !== 'idle' && (
+        <div className="handoff-panel" role="region" aria-label="Capture location with your phone">
+          <img className="handoff-qr" src={handoff.qr} width={164} height={164} alt="QR code that opens GPS capture on your phone" />
+          <div className="handoff-body">
+            <b>Scan with your phone inside the office</b>
+            <ol>
+              <li>Point your phone camera at this QR code (no login needed on the phone).</li>
+              <li>Tap <b>Start GPS capture</b> and let it average your phone’s real GPS.</li>
+              <li>Tap <b>Send to computer</b> — the pin lands right on this map automatically.</li>
+            </ol>
+            {handoffState === 'waiting' && (
+              <p className={`handoff-status ${handoffReceived ? 'ok' : ''}`} role="status" aria-live="polite">
+                {handoffReceived
+                  ? <><CheckCircle2 size={14} /> Location received from phone! Verify below and click <b>Save site &amp; activate geofence</b>.</>
+                  : <><LoaderCircle size={14} className="spin" /> Waiting for your phone… (expires {new Date(handoff.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})</>}
+              </p>
+            )}
+            {handoffState === 'expired' && (
+              <p className="handoff-status warn">
+                This QR code expired.{' '}
+                <button type="button" className="link-btn" onClick={() => void startPhoneCapture()}>Create a new QR code</button>
+              </p>
+            )}
+            <div className="wk-btn-row">
+              <button
+                type="button"
+                className="wk-btn wk-ghost wk-small"
+                onClick={() => {
+                  try { void navigator.clipboard.writeText(handoff.url); setCopiedHandoff(true) } catch { /* ignore */ }
+                }}
+              >
+                <Copy size={13} /> {copiedHandoff ? 'Copied' : 'Copy phone link'}
+              </button>
+              <a
+                className="wk-btn wk-ghost wk-small"
+                style={{ textDecoration: 'none' }}
+                href={`https://wa.me/?text=${encodeURIComponent(`Open this on your phone inside the office to capture our exact GPS location for Registafy: ${handoff.url}`)}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Send via WhatsApp
+              </a>
+              <button type="button" className="wk-btn wk-ghost wk-small" onClick={closeHandoff}>
+                <X size={13} /> Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {results.length > 0 && (
         <div className="map-results" role="listbox" aria-label="Address matches">
@@ -768,7 +829,7 @@ export function SiteMapPicker({
           </>
         ) : (
           <span className="wk-hint" style={{ margin: 0 }}>
-            No pin set yet. Paste a <b>Google Maps share link</b> (<code>maps.app.goo.gl/…</code>), <b>Plus Code + city</b>, <b>lat, lng</b>, or tap <b>My GPS</b>.
+            No pin set yet. {desktop ? <>Click <b>Capture with phone</b> to scan a QR code, or paste a <b>Google Maps share link</b>.</> : <>Tap <b>My GPS</b> or paste a <b>Google Maps share link</b>.</>}
           </span>
         )}
       </div>

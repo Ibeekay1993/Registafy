@@ -283,6 +283,7 @@ const ACTIONS: Record<string, (sql: Sql, org: string, p: P) => ReturnType<Sql>> 
   deleteMyFacePhoto: (sql, o) => sql`select app.delete_my_face_photo(${o}::uuid) as r`,
   employeeFaceStatus: (sql, o) => sql`select app.list_employee_face_status(${o}::uuid) as r`,
   employeeFacePhoto: (sql, o, p) => sql`select app.get_employee_face_photo(${o}::uuid, ${uuid(p.employeeId)}::uuid) as r`,
+  getLocationCapture: (sql, o, p) => sql`select app.get_location_capture(${o}::uuid, ${uuid(p.captureId)}::uuid) as r`,
 }
 
 export default async function handler(request: Request): Promise<Response> {
@@ -309,6 +310,26 @@ export default async function handler(request: Request): Promise<Response> {
 
   try {
     const sql = neon(config.databaseUrl)
+
+    // Laptop -> phone GPS handoff: returns a 15-minute capture URL (only SHA-256 of the token is stored).
+    if (action === 'createLocationCapture') {
+      const raw = randomBytes(32).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+      const hash = createHash('sha256').update(raw).digest('hex')
+      const created = await sql.transaction([
+        sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
+        sql`select app.create_location_capture(${organizationId}::uuid, ${hash}) as r`,
+      ])
+      const meta = (created[1] as Array<{ r: { id?: string; expires_at?: string } }>)[0]?.r
+      if (!meta?.id) return json({ ok: false, error: 'Could not start phone capture.' }, 500)
+      return json({
+        ok: true,
+        data: {
+          id: meta.id,
+          expiresAt: meta.expires_at ?? null,
+          captureUrl: `${resolveCanonicalOrigin(request)}/capture-location?token=${encodeURIComponent(raw)}`,
+        },
+      })
+    }
 
     // Special action: SSRF-safe resolver for Google Maps share short-links (e.g. https://maps.app.goo.gl/...).
     if (action === 'resolveMapLink') {

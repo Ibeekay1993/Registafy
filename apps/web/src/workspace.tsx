@@ -851,49 +851,31 @@ function Sites({ ctx }: { ctx: Ctx }) {
   return (
     <>
       {canManage && (
-        <Card
-          title="Set office location & geofence"
-          action={
-            <div className="wk-btn-row">
-              <a
-                className="wk-btn wk-ghost wk-small"
-                href={`https://wa.me/?text=${encodeURIComponent(`Open this on your phone at the office gate to lock your exact GPS: ${window.location.href}`)}`}
-                target="_blank"
-                rel="noreferrer"
-                style={{ textDecoration: 'none' }}
-              >
-                Send to phone
-              </a>
-              <button
-                type="button"
-                className="wk-btn wk-ghost wk-small"
-                onClick={() => {
-                  try { void navigator.clipboard.writeText(window.location.href) } catch { /* ignore */ }
-                  setLocalMsg({ ok: true, text: 'Link copied — open it on your phone at the office gate.' })
-                }}
-              >
-                <Copy size={13} /> Copy link
-              </button>
-            </div>
-          }
-        >
+        <Card title="Set office location & geofence">
           <details className="map-guide">
-            <summary>How to set your exact office location (2 easy options)</summary>
+            <summary>How to get an exact pin inside Registafy (on laptop or phone)</summary>
             <div className="map-guide-grid">
               <div>
-                <b>Option 1 · Google Maps Share link (Best · ~1 m)</b>
+                <b>On a laptop · Capture with phone (QR)</b>
                 <ol>
-                  <li>Open <b>Google Maps</b> on your phone at the office.</li>
-                  <li>Tap your <b>blue dot</b> (or long-press your building roof) → <b>Share → Copy</b>.</li>
-                  <li>Paste the <code>maps.app.goo.gl</code> link into the box below — it pins automatically.</li>
+                  <li>Click <b>Capture with phone</b> below to show a QR code.</li>
+                  <li>Scan it with your phone camera (no sign-in needed on the phone).</li>
+                  <li>Tap <b>Start GPS capture → Send to computer</b> — the pin lands here automatically.</li>
                 </ol>
               </div>
               <div>
-                <b>Option 2 · My GPS (on your phone)</b>
+                <b>On a phone · My GPS (multi-reading lock)</b>
                 <ol>
-                  <li>Turn on phone <b>Location</b> + <b>Google Location Accuracy</b> (or Windows Location on PC).</li>
-                  <li>Allow <b>Location</b> when the browser prompts you, then tap <b>My GPS</b>.</li>
-                  <li>Tap <b>Verify on Google Maps</b> below to confirm your roof matches the latest satellite view.</li>
+                  <li>Stand at your office and tap <b>My GPS</b>.</li>
+                  <li>Hold still for 7–10s while Registafy averages your phone’s GPS readings.</li>
+                  <li>Tap <b>Verify on Google Maps</b> below if you want to confirm the exact roof.</li>
+                </ol>
+              </div>
+              <div>
+                <b>Any device · Paste Google Maps link</b>
+                <ol>
+                  <li>In Google Maps, tap your blue dot or building → <b>Share → Copy</b>.</li>
+                  <li>Paste the <code>maps.app.goo.gl</code> link into the search box — it pins instantly.</li>
                 </ol>
               </div>
             </div>

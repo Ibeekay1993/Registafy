@@ -41,6 +41,12 @@
   force = true
 
 [[redirects]]
+  from = "/api/location-capture"
+  to = "/.netlify/functions/location-capture"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/api/auth/session"
   to = "/.netlify/functions/auth-session"
   status = 200
