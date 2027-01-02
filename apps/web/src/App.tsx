@@ -249,16 +249,16 @@ function PrivacyPage() {
               <p>Work email, name, and organisation role managed via Neon Auth with encrypted transit and storage.</p>
             </div>
             <div>
-              <b>Biometrics (on-device only)</b>
-              <p>Fingerprint, Face ID, and Windows Hello never leave your device. Registafy stores only a WebAuthn public key for signature verification.</p>
+              <b>Device passkeys (on-device only)</b>
+              <p>Platform passkeys verify your device authenticator (biometric or PIN). Registafy stores only a WebAuthn public key for signature verification.</p>
             </div>
             <div>
-              <b>Location (at check-in only)</b>
-              <p>GPS coordinates are requested only when you tap Clock in or Clock out. Registafy does not track background location.</p>
+              <b>Location (site setup &amp; check-in)</b>
+              <p>Site coordinates are stored when an admin configures a workplace boundary. Employee coordinates are requested only when clocking in or out — never in the background.</p>
             </div>
             <div>
-              <b>Optional camera photos</b>
-              <p>No face recognition templates are stored. The server records only a SHA-256 hash of captured review photos.</p>
+              <b>Face &amp; camera photos</b>
+              <p>Optional reference face photos are stored as compact JPEGs with your consent for visual profile checks and can be removed anytime in Biometrics. Attendance check-in captures currently store only a SHA-256 hash — automated face matching and liveness detection are not active yet.</p>
             </div>
             <div>
               <b>Cross-border processing</b>

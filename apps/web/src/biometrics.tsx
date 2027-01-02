@@ -114,6 +114,7 @@ export async function enrollBiometric(token: string, organizationId: string | nu
     credentialId: bufToB64Url(created.rawId),
     clientDataJSON: bufToB64Url(res.clientDataJSON),
     authenticatorData: bufToB64Url(authData),
+    attestationObject: bufToB64Url(res.attestationObject),
     publicKey: bufToB64Url(spki),
     publicKeyAlgorithm: alg,
     transports: typeof res.getTransports === 'function' ? res.getTransports() : ['internal'],
@@ -389,7 +390,7 @@ export function BiometricsPanel({
   return (
     <section className="wk-card">
       <div className="wk-card-head">
-        <h3>Fingerprint & Face ID</h3>
+        <h3>Device passkey</h3>
         {items.length > 0 && (
           <button type="button" className="wk-btn wk-ghost wk-small" disabled={busy} onClick={() => void onTest()}>
             <ShieldCheck size={15} /> Test verify
@@ -398,7 +399,7 @@ export function BiometricsPanel({
       </div>
 
       <p className="wk-hint">
-        On-device passkey only — biometrics never leave your phone
+        Uses your device lock (biometric or PIN). Keys never leave this device
       </p>
 
       {loading ? (

@@ -336,3 +336,21 @@ export async function reverseGeocodeLive(lat: number, lng: number, signal?: Abor
     return null
   }
 }
+
+const MAPS_URL_RE = /(?:https?:\/\/)?(?:maps\.app\.goo\.gl\/[^\s<>"']+|goo\.gl\/maps\/[^\s<>"']+|g\.co\/maps\/[^\s<>"']+|(?:www\.|maps\.)?google\.(?:com|com\.ng|co\.uk|co\.za|com\.gh|co\.ke|com\.eg|fr|de|es|it|ca|com\.au)\/maps[^\s<>"']*|maps\.google\.(?:com|com\.ng|co\.uk|co\.za|com\.gh|co\.ke|com\.eg|fr|de|es|it|ca|com\.au)\/[^\s<>"']*)/i
+
+export function extractMapsUrl(input: string): string | null {
+  const m = input.match(MAPS_URL_RE)
+  if (!m) return null
+  let cleaned = m[0].replace(/[),.;!]+$/, '')
+  if (/^http:\/\//i.test(cleaned)) {
+    cleaned = `https://${cleaned.slice(7)}`
+  } else if (!/^https:\/\//i.test(cleaned)) {
+    cleaned = `https://${cleaned}`
+  }
+  return cleaned
+}
+
+export function looksLikeUrlOrMapsLink(input: string): boolean {
+  return /https?:\/\/|\b(?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/maps|maps\.google\.[a-z.]+|google\.[a-z.]+\/maps)\b/i.test(input)
+}

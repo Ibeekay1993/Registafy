@@ -2,12 +2,21 @@ import { createHash, createPublicKey, randomBytes, verify as cryptoVerify } from
 import { neon } from '@neondatabase/serverless'
 import { getAccessConfigError, getConfig, json, verifyIdentity, type VerifiedIdentity } from '../lib/auth.mts'
 
-// Real WebAuthn (Passkey / Fingerprint / Face ID / Windows Hello) enrollment & verification.
-// Zero mock verification: registration & authentication verify origin, RP ID hash, UP+UV flags,
-// single-use challenge nonce, ES256/RS256 cryptographic signature, and monotonic signCount.
+// Standards-aligned WebAuthn (device passkey) enrollment & verification.
+// Platform passkeys prove possession of the device authenticator + local user verification
+// (biometric OR device PIN/password). Registafy therefore calls this "device passkey",
+// never guaranteed fingerprint-only verification.
+//
+// Security guarantees:
+//   - On registration, decodes attestationObject (CBOR) when supplied, asserts authData byte equality,
+//     extracts the COSE public key directly from authData's attestedCredentialData, and rejects any
+//     mismatch against the client-supplied SPKI key.
+//   - On authentication, enforces exact origin, RP ID hash, UP+UV flags, single-use challenge nonce,
+//     ES256/RS256 signature, monotonic signCount, and STRICT organizationId binding for attendance purposes.
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const PURPOSES = ['authenticate', 'clock_in', 'clock_out', 'break_start', 'break_end', 'device_verify'] as const
+const ATTENDANCE_PURPOSES = new Set(['clock_in', 'clock_out', 'break_start', 'break_end'])
 type Purpose = (typeof PURPOSES)[number]
 
 function toBase64Url(buf: Buffer): string {
@@ -23,6 +32,106 @@ function sha256(buf: Buffer | string): Buffer {
   return createHash('sha256').update(buf).digest()
 }
 
+type CborValue = number | string | Buffer | boolean | null | CborValue[] | Map<number | string, CborValue>
+function decodeCborItem(buf: Buffer, offset: number): { value: CborValue; next: number } {
+  if (offset >= buf.length) throw new Error('CBOR_EOF')
+  const head = buf[offset++]
+  const major = head >> 5
+  const add = head & 0x1f
+
+  const readLen = (): number => {
+    if (add < 24) return add
+    if (add === 24) { if (offset + 1 > buf.length) throw new Error('CBOR_EOF'); return buf[offset++] }
+    if (add === 25) { if (offset + 2 > buf.length) throw new Error('CBOR_EOF'); const v = buf.readUInt16BE(offset); offset += 2; return v }
+    if (add === 26) { if (offset + 4 > buf.length) throw new Error('CBOR_EOF'); const v = buf.readUInt32BE(offset); offset += 4; return v }
+    throw new Error('CBOR_UNSUPPORTED_LEN')
+  }
+
+  if (major === 0) return { value: readLen(), next: offset }
+  if (major === 1) return { value: -1 - readLen(), next: offset }
+  if (major === 2) {
+    const len = readLen()
+    if (offset + len > buf.length) throw new Error('CBOR_EOF')
+    return { value: buf.subarray(offset, offset + len), next: offset + len }
+  }
+  if (major === 3) {
+    const len = readLen()
+    if (offset + len > buf.length) throw new Error('CBOR_EOF')
+    return { value: buf.subarray(offset, offset + len).toString('utf8'), next: offset + len }
+  }
+  if (major === 4) {
+    const len = readLen()
+    const arr: CborValue[] = []
+    for (let i = 0; i < len; i++) {
+      const item = decodeCborItem(buf, offset)
+      arr.push(item.value)
+      offset = item.next
+    }
+    return { value: arr, next: offset }
+  }
+  if (major === 5) {
+    const len = readLen()
+    const map = new Map<number | string, CborValue>()
+    for (let i = 0; i < len; i++) {
+      const k = decodeCborItem(buf, offset)
+      offset = k.next
+      const v = decodeCborItem(buf, offset)
+      offset = v.next
+      if (typeof k.value === 'number' || typeof k.value === 'string') map.set(k.value, v.value)
+    }
+    return { value: map, next: offset }
+  }
+  if (major === 7) {
+    if (add === 20) return { value: false, next: offset }
+    if (add === 21) return { value: true, next: offset }
+    if (add === 22) return { value: null, next: offset }
+  }
+  throw new Error('CBOR_UNSUPPORTED_TYPE')
+}
+
+function coseKeyToSpkiDer(coseMap: Map<number | string, CborValue>): { der: Buffer; alg: number } | null {
+  const kty = coseMap.get(1)
+  const alg = coseMap.get(3)
+  if (kty === 2 && alg === -7) {
+    const crv = coseMap.get(-1)
+    const x = coseMap.get(-2)
+    const y = coseMap.get(-3)
+    if (crv !== 1 || !Buffer.isBuffer(x) || !Buffer.isBuffer(y) || x.length !== 32 || y.length !== 32) return null
+    const keyObj = createPublicKey({
+      key: { kty: 'EC', crv: 'P-256', x: toBase64Url(x), y: toBase64Url(y) },
+      format: 'jwk',
+    })
+    return { der: keyObj.export({ format: 'der', type: 'spki' }) as Buffer, alg: -7 }
+  }
+  if (kty === 3 && alg === -257) {
+    const n = coseMap.get(-1)
+    const e = coseMap.get(-2)
+    if (!Buffer.isBuffer(n) || !Buffer.isBuffer(e) || n.length < 128) return null
+    const keyObj = createPublicKey({
+      key: { kty: 'RSA', n: toBase64Url(n), e: toBase64Url(e) },
+      format: 'jwk',
+    })
+    return { der: keyObj.export({ format: 'der', type: 'spki' }) as Buffer, alg: -257 }
+  }
+  return null
+}
+
+function extractAttestedCredential(authData: Buffer): { credId: string; spkiDer: Buffer; alg: number } | null {
+  if (authData.length < 55 || (authData[32] & 0x40) === 0) return null
+  const credLen = authData.readUInt16BE(53)
+  if (credLen < 12 || authData.length < 55 + credLen + 1) return null
+  const credId = toBase64Url(authData.subarray(55, 55 + credLen))
+  try {
+    const cose = decodeCborItem(authData, 55 + credLen)
+    if (!(cose.value instanceof Map)) return null
+    const converted = coseKeyToSpkiDer(cose.value)
+    if (!converted) return null
+    return { credId, spkiDer: converted.der, alg: converted.alg }
+  } catch {
+    return null
+  }
+}
+
 function resolveRp(request: Request): { rpId: string; expectedOrigin: string } {
   const url = new URL(request.url)
   const originHeader = request.headers.get('origin')?.trim()
@@ -31,7 +140,6 @@ function resolveRp(request: Request): { rpId: string; expectedOrigin: string } {
     || process.env.URL?.trim()
   const envRpId = process.env.REGISTAFY_WEBAUTHN_RP_ID?.trim()
 
-  // Never trust an arbitrary Origin header; only accept localhost during non-production dev.
   let expectedOrigin = envOrigin || url.origin
   if (!envOrigin && originHeader && process.env.CONTEXT !== 'production') {
     try {
@@ -45,11 +153,7 @@ function resolveRp(request: Request): { rpId: string; expectedOrigin: string } {
 
   let rpId = envRpId
   if (!rpId) {
-    try {
-      rpId = new URL(expectedOrigin).hostname
-    } catch {
-      rpId = url.hostname
-    }
+    try { rpId = new URL(expectedOrigin).hostname } catch { rpId = url.hostname }
   }
   return { rpId, expectedOrigin }
 }
@@ -86,14 +190,6 @@ function verifyRpIdHash(rpIdHash: Buffer, rpId: string): boolean {
   return rpIdHash.length === expected.length && rpIdHash.equals(expected)
 }
 
-function extractCredentialIdFromAuthData(authData: Buffer): string | null {
-  // Bit 6 (0x40) = attestedCredentialData included
-  if (authData.length < 55 || (authData[32] & 0x40) === 0) return null
-  const credLen = authData.readUInt16BE(53)
-  if (credLen < 12 || authData.length < 55 + credLen) return null
-  return toBase64Url(authData.subarray(55, 55 + credLen))
-}
-
 function verifyAssertionSignature(
   publicKeySpkiB64: string,
   algorithm: number,
@@ -111,7 +207,7 @@ function verifyAssertionSignature(
 export default async function handler(request: Request): Promise<Response> {
   if (request.method !== 'POST') return json({ ok: false, error: 'Method not allowed' }, 405)
   if (process.env.REGISTAFY_ACCESS_ENABLED !== 'true') {
-    return json({ ok: false, error: 'Biometric services are not enabled yet. Apply the database migrations first.' }, 503)
+    return json({ ok: false, error: 'Passkey services are not enabled yet.' }, 503)
   }
   const cfgError = getAccessConfigError()
   if (cfgError) return json({ ok: false, ...cfgError }, 503)
@@ -180,8 +276,8 @@ export default async function handler(request: Request): Promise<Response> {
             displayName: identity.name || identity.email || 'Registafy user',
           },
           pubKeyCredParams: [
-            { type: 'public-key', alg: -7 },   // ES256 (standard on phones & Windows Hello)
-            { type: 'public-key', alg: -257 }, // RS256 fallback
+            { type: 'public-key', alg: -7 },
+            { type: 'public-key', alg: -257 },
           ],
           timeout: 60000,
           attestation: 'none',
@@ -199,48 +295,69 @@ export default async function handler(request: Request): Promise<Response> {
       const credentialId = typeof body.credentialId === 'string' ? body.credentialId.trim() : ''
       const clientDataJSON = typeof body.clientDataJSON === 'string' ? body.clientDataJSON : ''
       const authenticatorDataB64 = typeof body.authenticatorData === 'string' ? body.authenticatorData : ''
-      const publicKeySpki = typeof body.publicKey === 'string' ? body.publicKey.trim() : ''
+      const attestationObjectB64 = typeof body.attestationObject === 'string' ? body.attestationObject : ''
+      const clientPublicKeySpki = typeof body.publicKey === 'string' ? body.publicKey.trim() : ''
       const algorithm = typeof body.publicKeyAlgorithm === 'number' ? body.publicKeyAlgorithm : -7
       const deviceLabel = typeof body.deviceLabel === 'string' ? body.deviceLabel.trim().slice(0, 80) : 'This device'
       const transports = Array.isArray(body.transports)
         ? body.transports.filter((t): t is string => typeof t === 'string' && t.length <= 24).slice(0, 6)
         : ['internal']
 
-      if (!credentialId || !clientDataJSON || !authenticatorDataB64 || !publicKeySpki) {
-        return json({ ok: false, error: 'Missing biometric registration data.' }, 400)
+      if (!credentialId || !clientDataJSON || !authenticatorDataB64) {
+        return json({ ok: false, error: 'Missing passkey registration data.' }, 400)
       }
       if (algorithm !== -7 && algorithm !== -257) {
-        return json({ ok: false, error: 'Unsupported biometric key algorithm on this device.' }, 400)
+        return json({ ok: false, error: 'Unsupported key algorithm on this device.' }, 400)
       }
 
       const clientData = checkClientData(clientDataJSON, 'webauthn.create', expectedOrigin)
-      if (!clientData) return json({ ok: false, error: 'Biometric origin or challenge mismatch.' }, 400)
+      if (!clientData) return json({ ok: false, error: 'Passkey origin or challenge mismatch.' }, 400)
 
-      const authData = fromBase64Url(authenticatorDataB64)
+      let authData = fromBase64Url(authenticatorDataB64)
+      // Decode CBOR attestationObject and verify authData matches byte-for-byte.
+      if (attestationObjectB64) {
+        try {
+          const att = decodeCborItem(fromBase64Url(attestationObjectB64), 0)
+          if (!(att.value instanceof Map)) return json({ ok: false, error: 'Invalid attestation object.' }, 400)
+          const attAuthData = att.value.get('authData')
+          if (!Buffer.isBuffer(attAuthData) || !attAuthData.equals(authData)) {
+            return json({ ok: false, error: 'Attestation authData mismatch.' }, 400)
+          }
+          authData = attAuthData
+        } catch {
+          return json({ ok: false, error: 'Malformed attestation object.' }, 400)
+        }
+      }
+
       const parsed = parseAuthenticatorData(authData)
       if (!parsed || !verifyRpIdHash(parsed.rpIdHash, rpId)) {
-        return json({ ok: false, error: 'Biometric device proof did not match this domain.' }, 400)
+        return json({ ok: false, error: 'Passkey RP ID mismatch.' }, 400)
       }
-      // Require User Present (0x01) and User Verified (0x04)
-      if ((parsed.flags & 0x05) !== 0x05) {
-        return json({ ok: false, error: 'Fingerprint or face verification was not completed.' }, 400)
-      }
-      const embeddedCredId = extractCredentialIdFromAuthData(authData)
-      if (embeddedCredId && embeddedCredId !== credentialId) {
-        return json({ ok: false, error: 'Credential identifier mismatch.' }, 400)
+      // Require User Present (0x01), User Verified (0x04), and Attested Credential Data (0x40).
+      if ((parsed.flags & 0x45) !== 0x45) {
+        return json({ ok: false, error: 'Device user verification was not completed.' }, 400)
       }
 
-      // Validate that publicKeySpki is a real parseable DER SPKI key.
-      try {
-        createPublicKey({ key: fromBase64Url(publicKeySpki), format: 'der', type: 'spki' })
-      } catch {
-        return json({ ok: false, error: 'Invalid biometric public key format.' }, 400)
+      // Extract authoritative COSE public key directly from authData — never trust a separate client key alone.
+      const attested = extractAttestedCredential(authData)
+      if (!attested) {
+        return json({ ok: false, error: 'Could not extract credential public key from authenticator data.' }, 400)
       }
+      if (attested.credId !== credentialId) {
+        return json({ ok: false, error: 'Credential identifier mismatch.' }, 400)
+      }
+      if (clientPublicKeySpki) {
+        const suppliedDer = fromBase64Url(clientPublicKeySpki)
+        if (!suppliedDer.equals(attested.spkiDer)) {
+          return json({ ok: false, error: 'Public key did not match attestation data.' }, 400)
+        }
+      }
+      const authoritativeSpkiB64 = toBase64Url(attested.spkiDer)
 
       const result = await sql.transaction([
         sql`select set_config('app.auth_user_id', ${identity.subject}, true)`,
         sql`select app.consume_biometric_challenge(${clientData.challenge}, 'register')`,
-        sql`select app.register_biometric_credential(${credentialId}, ${publicKeySpki}, ${algorithm}, ${deviceLabel || 'This device'}, ${transports}::text[], ${parsed.signCount}) as id`,
+        sql`select app.register_biometric_credential(${credentialId}, ${authoritativeSpkiB64}, ${attested.alg}, ${deviceLabel || 'This device'}, ${transports}::text[], ${parsed.signCount}) as id`,
       ])
       const id = (result[2] as Array<{ id: string }>)[0]?.id
       return json({ ok: true, credentialUuid: id }, 201)
@@ -250,6 +367,9 @@ export default async function handler(request: Request): Promise<Response> {
       const purposeRaw = typeof body.purpose === 'string' ? body.purpose : 'authenticate'
       const purpose: Purpose = (PURPOSES as readonly string[]).includes(purposeRaw) ? (purposeRaw as Purpose) : 'authenticate'
       const orgId = typeof body.organizationId === 'string' && UUID.test(body.organizationId) ? body.organizationId : null
+      if (ATTENDANCE_PURPOSES.has(purpose) && !orgId) {
+        return json({ ok: false, error: 'Organisation ID is required for attendance verification.' }, 400)
+      }
       const challenge = toBase64Url(randomBytes(32))
 
       const result = await sql.transaction([
@@ -259,7 +379,7 @@ export default async function handler(request: Request): Promise<Response> {
       ])
       const existing = ((result[1] as Array<{ r: Array<{ credential_id: string; transports?: string[] }> }>)[0]?.r ?? [])
       if (existing.length === 0) {
-        return json({ ok: false, code: 'NO_BIOMETRIC_ENROLLED', error: 'No fingerprint or Face ID is set up on this account yet.' }, 404)
+        return json({ ok: false, code: 'NO_BIOMETRIC_ENROLLED', error: 'No device passkey is set up on this account yet.' }, 404)
       }
 
       return json({
@@ -282,24 +402,27 @@ export default async function handler(request: Request): Promise<Response> {
       const purposeRaw = typeof body.purpose === 'string' ? body.purpose : 'authenticate'
       const purpose: Purpose = (PURPOSES as readonly string[]).includes(purposeRaw) ? (purposeRaw as Purpose) : 'authenticate'
       const orgId = typeof body.organizationId === 'string' && UUID.test(body.organizationId) ? body.organizationId : null
+      if (ATTENDANCE_PURPOSES.has(purpose) && !orgId) {
+        return json({ ok: false, error: 'Organisation ID is required for attendance verification.' }, 400)
+      }
       const credentialId = typeof body.credentialId === 'string' ? body.credentialId.trim() : ''
       const clientDataB64 = typeof body.clientDataJSON === 'string' ? body.clientDataJSON : ''
       const authDataB64 = typeof body.authenticatorData === 'string' ? body.authenticatorData : ''
       const signatureB64 = typeof body.signature === 'string' ? body.signature : ''
 
       if (!credentialId || !clientDataB64 || !authDataB64 || !signatureB64) {
-        return json({ ok: false, error: 'Missing biometric verification proof.' }, 400)
+        return json({ ok: false, error: 'Missing passkey verification proof.' }, 400)
       }
       const clientData = checkClientData(clientDataB64, 'webauthn.get', expectedOrigin)
-      if (!clientData) return json({ ok: false, error: 'Biometric verification origin or challenge mismatch.' }, 400)
+      if (!clientData) return json({ ok: false, error: 'Passkey origin or challenge mismatch.' }, 400)
 
       const authData = fromBase64Url(authDataB64)
       const parsed = parseAuthenticatorData(authData)
       if (!parsed || !verifyRpIdHash(parsed.rpIdHash, rpId)) {
-        return json({ ok: false, error: 'Biometric verification did not match this domain.' }, 400)
+        return json({ ok: false, error: 'Passkey verification did not match this domain.' }, 400)
       }
       if ((parsed.flags & 0x05) !== 0x05) {
-        return json({ ok: false, error: 'Device did not confirm fingerprint or face verification.' }, 400)
+        return json({ ok: false, error: 'Device did not confirm user verification.' }, 400)
       }
 
       const lookup = await sql.transaction([
@@ -307,7 +430,7 @@ export default async function handler(request: Request): Promise<Response> {
         sql`select app.get_biometric_credential_for_auth(${credentialId}) as r`,
       ])
       const cred = (lookup[1] as Array<{ r: { id: string; public_key_spki: string; algorithm: number; sign_count: number; device_label: string } | null }>)[0]?.r
-      if (!cred) return json({ ok: false, error: 'This biometric credential is not active for your account.' }, 403)
+      if (!cred) return json({ ok: false, error: 'This passkey is not active for your account.' }, 403)
 
       const validSig = verifyAssertionSignature(
         cred.public_key_spki,
@@ -317,7 +440,7 @@ export default async function handler(request: Request): Promise<Response> {
         fromBase64Url(signatureB64),
       )
       if (!validSig) {
-        return json({ ok: false, error: 'Biometric signature verification failed.' }, 401)
+        return json({ ok: false, error: 'Passkey signature verification failed.' }, 401)
       }
 
       const recorded = await sql.transaction([
@@ -330,24 +453,26 @@ export default async function handler(request: Request): Promise<Response> {
         ok: true,
         verified: true,
         userVerified: true,
+        purpose,
+        organizationId: orgId,
         verificationId,
         deviceLabel: cred.device_label,
       })
     }
 
-    return json({ ok: false, error: 'Unknown biometric action.' }, 400)
+    return json({ ok: false, error: 'Unknown passkey action.' }, 400)
   } catch (error) {
     const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : ''
     const msg = error instanceof Error ? error.message : ''
     if (msg.includes('CHALLENGE_INVALID')) return json({ ok: false, error: 'Verification challenge expired. Try again.' }, 400)
     if (msg.includes('SIGN_COUNT_REPLAY')) return json({ ok: false, error: 'Security replay check failed. Re-enroll this device.' }, 401)
-    if (msg.includes('CREDENTIAL_LIMIT_REACHED')) return json({ ok: false, error: 'Maximum 5 biometric devices reached. Remove an old one first.' }, 409)
-    if (code === '54000') return json({ ok: false, error: 'Too many biometric attempts. Wait a few minutes and try again.' }, 429)
-    if (code === '42501') return json({ ok: false, error: 'Not authorised for this biometric credential.' }, 403)
-    if (code === '23505') return json({ ok: false, error: 'This device credential is already registered.' }, 409)
+    if (msg.includes('CREDENTIAL_LIMIT_REACHED')) return json({ ok: false, error: 'Maximum 5 passkeys reached. Remove an old one first.' }, 409)
+    if (code === '54000') return json({ ok: false, error: 'Too many attempts. Wait a few minutes.' }, 429)
+    if (code === '42501') return json({ ok: false, error: 'Not authorised for this passkey.' }, 403)
+    if (code === '23505') return json({ ok: false, error: 'This passkey is already registered.' }, 409)
     if (code === '42883' || code === '42P01' || code === '3F000') {
-      return json({ ok: false, error: 'Biometric tables are not installed yet. Run migration 013 and grants 014.' }, 503)
+      return json({ ok: false, error: 'Passkey tables are not installed yet.' }, 503)
     }
-    return json({ ok: false, error: 'Could not complete biometric verification.' }, 503)
+    return json({ ok: false, error: 'Could not complete passkey verification.' }, 503)
   }
 }

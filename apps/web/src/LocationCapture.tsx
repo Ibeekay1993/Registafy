@@ -7,6 +7,7 @@ import {
   LocationError,
   capturePreciseLocation,
   distanceMeters,
+  extractMapsUrl,
   formatAccuracy,
   isValidCoordinatePair,
   preciseLocationHelp,
@@ -62,11 +63,6 @@ function parseInlineCoords(input: string): { lat: number; lng: number; source: C
     if (isValidCoordinatePair(lat, lng)) return { lat, lng, source: 'google_maps_query' }
   }
   return null
-}
-
-function extractMapsUrl(input: string): string | null {
-  const m = input.match(/https:\/\/(?:maps\.app\.goo\.gl\/[^\s]+|goo\.gl\/maps\/[^\s]+|(?:www\.|maps\.)?google\.com(?:\.ng)?\/maps[^\s]*)/i)
-  return m ? m[0].replace(/[),.;!]+$/, '') : null
 }
 
 export function LocationCapturePage() {

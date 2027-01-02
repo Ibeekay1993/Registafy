@@ -6,22 +6,18 @@ export type MapsCoordKind = 'pin' | 'query' | 'viewport'
 
 const ALLOWED_EXACT_HOSTS = new Set([
   'maps.app.goo.gl',
-  'maps.google.com',
-  'maps.google.com.ng',
 ])
 
-const ALLOWED_GOOGLE_HOSTS = new Set([
-  'google.com',
-  'www.google.com',
-  'google.com.ng',
-  'www.google.com.ng',
-])
+const ALLOWED_GOOGLE_DOMAIN_RE = /^(?:(?:www|maps)\.)?google\.(?:com|com\.ng|co\.uk|co\.za|com\.gh|co\.ke|com\.eg|fr|de|es|it|ca|com\.au)$/
 
 export function isAllowedMapsHost(host: string, pathname: string): boolean {
   const h = host.toLowerCase()
   if (ALLOWED_EXACT_HOSTS.has(h)) return true
-  if (h === 'goo.gl') return pathname.startsWith('/maps')
-  if (ALLOWED_GOOGLE_HOSTS.has(h)) return pathname.startsWith('/maps') || pathname === '/maps'
+  if (h === 'goo.gl' || h === 'g.co') return pathname.startsWith('/maps')
+  if (ALLOWED_GOOGLE_DOMAIN_RE.test(h)) {
+    if (h.startsWith('maps.')) return true
+    return pathname.startsWith('/maps') || pathname === '/maps'
+  }
   return false
 }
 

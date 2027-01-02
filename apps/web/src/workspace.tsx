@@ -83,6 +83,9 @@ const REASONS: Record<string, string> = {
   LOC_OUTSIDE_FENCE: 'Outside site boundary',
   LOC_LOW_ACCURACY: 'GPS accuracy too low',
   LOC_LOW_ACCURACY_SECOND_FACTOR: 'Weak GPS, confirmed by site code',
+  LOC_INVALID_ACCURACY: 'Invalid GPS accuracy reading',
+  LOC_FUTURE_TIMESTAMP: 'Location timestamp is in the future',
+  LOC_BOUNDARY_UNCERTAIN: 'Too close to boundary for GPS accuracy',
   LOC_STALE: 'Location fix too old',
   LOC_MISSING: 'Location missing',
   EARLY_CLOCK_OUT: 'Early clock-out needs approval',
@@ -98,6 +101,8 @@ const REASONS: Record<string, string> = {
   NO_SCHEDULED_SHIFT: 'No shift scheduled today',
   DELAYED_SYNC: 'Synced late',
   SITE_HAS_NO_GEOFENCE: 'Site boundary not set',
+  SITE_INACTIVE: 'Site is inactive',
+  SITE_NOT_VERIFIED: 'Site pin not yet verified by admin',
 }
 
 const reasonText = (codes: string[] = []) => codes.map(c => REASONS[c] ?? c)
@@ -1156,13 +1161,13 @@ function CheckinSecurityCard({ ctx }: { ctx: Ctx }) {
   const save = useAction(ctx, () => void policy.reload())
   const [proof, setProof] = useState<'off' | 'any' | 'biometric'>('any')
   const [reqSite, setReqSite] = useState(false)
-  const [blockShared, setBlockShared] = useState(true)
+  const [blockShared, setBlockShared] = useState(false)
 
   useEffect(() => {
     if (!policy.data) return
     setProof(policy.data.proof_policy || 'any')
     setReqSite(policy.data.require_site_geofence === true)
-    setBlockShared(policy.data.block_shared_browser !== false)
+    setBlockShared(policy.data.block_shared_browser === true)
   }, [policy.data])
 
   return (
@@ -1180,15 +1185,15 @@ function CheckinSecurityCard({ ctx }: { ctx: Ctx }) {
             onChange={v => setProof(v as 'off' | 'any' | 'biometric')}
             ariaLabel="Proof required"
             options={[
-              { value: 'any', label: 'Biometric or live photo' },
-              { value: 'biometric', label: 'Biometric only' },
+              { value: 'any', label: 'Device passkey or photo' },
+              { value: 'biometric', label: 'Device passkey only' },
               { value: 'off', label: 'Optional' },
             ]}
           />
         </Field>
         <label className="bio-consent" style={{ gridColumn: '1 / -1' }}>
           <input type="checkbox" checked={blockShared} onChange={e => setBlockShared(e.target.checked)} />
-          <span>One device per worker (20h lock)</span>
+          <span>Block shared phones (off lets coworkers share a phone with separate accounts)</span>
         </label>
         <label className="bio-consent" style={{ gridColumn: '1 / -1' }}>
           <input type="checkbox" checked={reqSite} onChange={e => setReqSite(e.target.checked)} />
@@ -1942,7 +1947,7 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
       const verified = await verifyBiometric(ctx.token, eventType, ctx.organizationId)
       setBioVer(verified)
     } catch (e) {
-      setResult({ tone: 'bad', title: 'Biometric check not completed', checks: [friendlyBioError(e, 'Biometric verification failed.')] })
+      setResult({ tone: 'bad', title: 'Device passkey check not completed', checks: [friendlyBioError(e, 'Passkey verification failed.')] })
     } finally {
       setBioBusy(false)
     }
@@ -1986,6 +1991,9 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
       const out = await response.json().catch(() => ({})) as Row
       if (!response.ok || !out.ok) throw new Error(out.error || 'Could not record attendance')
       const checks = reasonText(out.reason_codes).filter(Boolean)
+      if (out.shared_device_observed) {
+        checks.push('Shared device noted — separate account verified')
+      }
       const lateMin = Number(out.late_minutes ?? 0)
       const isLate = eventType === 'clock_in' && lateMin > 0
       if (out.status === 'accepted') {
@@ -2068,8 +2076,8 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
               >
                 {bioBusy ? <LoaderCircle size={16} className="spin" /> : bioVer ? <CheckCircle2 size={16} /> : <Fingerprint size={16} />}
                 <span>
-                  <b>{bioVer ? 'Biometric verified' : bioCount > 0 ? 'Verify fingerprint / Face ID' : 'Set up fingerprint / Face ID'}</b>
-                  <small>{bioVer ? bioVer.deviceLabel : bioSupported ? (proofMode === 'biometric' ? 'Required' : proofMode === 'any' ? 'Required (or take photo)' : 'Optional device sensor') : 'Unsupported on this browser'}</small>
+                  <b>{bioVer ? 'Passkey verified' : bioCount > 0 ? 'Verify device passkey' : 'Set up device passkey'}</b>
+                  <small>{bioVer ? bioVer.deviceLabel : bioSupported ? (proofMode === 'biometric' ? 'Required · biometric or PIN' : proofMode === 'any' ? 'Required (or take photo)' : 'Optional device lock') : 'Unsupported on this browser'}</small>
                 </span>
               </button>
 
@@ -2081,14 +2089,14 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
                 {faceCapture ? <CheckCircle2 size={16} /> : <Camera size={16} />}
                 <span>
                   <b>{faceCapture ? 'Face photo attached' : 'Capture face photo'}</b>
-                  <small>{faceCapture ? `Hash ${faceCapture.sha256.slice(0, 8)}` : proofMode === 'any' ? 'Required (or use fingerprint)' : 'Optional camera check'}</small>
+                  <small>{faceCapture ? `Hash ${faceCapture.sha256.slice(0, 8)}` : proofMode === 'any' ? 'Required (or use passkey)' : 'Optional camera check'}</small>
                 </span>
               </button>
             </div>
 
             {!proofSatisfied && (
               <p className="wk-hint" style={{ margin: 0 }}>
-                {proofMode === 'biometric' ? 'Verify biometrics above to clock in' : 'Verify biometrics or take a photo above'}
+                {proofMode === 'biometric' ? 'Verify device passkey above to clock in' : 'Verify device passkey or take a photo above'}
               </p>
             )}
             {policy.data && !policy.data.has_default_site && (
@@ -2125,7 +2133,7 @@ function Today({ ctx, go }: { ctx: Ctx; go: (p: PageId) => void }) {
             <div className="wk-list-rows">
               <div className="wk-list-row"><span>Employee</span><b>{data.employee.name}</b></div>
               <div className="wk-list-row"><span>ID</span><b className="mono">{data.employee.number}</b></div>
-              <div className="wk-list-row"><span>Biometrics</span><button className="wk-row-link" onClick={() => go('security')}>{bioCount > 0 ? `${bioCount} linked` : 'Set up'}</button></div>
+              <div className="wk-list-row"><span>Device passkey</span><button className="wk-row-link" onClick={() => go('security')}>{bioCount > 0 ? `${bioCount} linked` : 'Set up'}</button></div>
               <div className="wk-list-row"><span>Face photo</span><button className="wk-row-link" onClick={() => go('security')}>{faceProfile.data?.enrolled ? 'Added' : 'Add photo'}</button></div>
             </div>
           </section>
@@ -2231,7 +2239,7 @@ function Plans({ orgName }: { orgName: string }) {
       features: [
         'Invite-only onboarding',
         'GPS geofence & map pin',
-        'Fingerprint / Face ID',
+        'Device passkey (biometric / PIN)',
         'Shift roster & late reports',
         'Audit log & CSV export',
       ],
@@ -2255,7 +2263,7 @@ function Plans({ orgName }: { orgName: string }) {
       desc: 'Verified ID & SLAs',
       features: [
         'Everything in Growth',
-        'Smile ID / AWS face matching',
+        'Self-hosted face match & liveness',
         'Custom retention policy',
         'Priority onboarding',
       ],

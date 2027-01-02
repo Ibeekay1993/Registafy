@@ -8,9 +8,11 @@ import {
   LocationError,
   capturePreciseLocation,
   describeLocationProvenance,
+  extractMapsUrl,
   formatAccuracy,
   isLikelyDesktop,
   isValidCoordinatePair,
+  looksLikeUrlOrMapsLink,
   reverseGeocodeLive,
   type LivePlaceLabel,
   type LocationSource,
@@ -462,11 +464,6 @@ export function SiteMapPicker({
     return null
   }
 
-  const extractMapsUrl = (input: string): string | null => {
-    const m = input.match(/https:\/\/(?:maps\.app\.goo\.gl\/[^\s]+|goo\.gl\/maps\/[^\s]+|(?:www\.|maps\.)?google\.com(?:\.ng)?\/maps[^\s]*)/i)
-    return m ? m[0].replace(/[),.;!]+$/, '') : null
-  }
-
   const callWorkspace = async <T,>(action: string, params: Record<string, unknown>): Promise<T> => {
     if (!token || !organizationId) throw new Error('Sign in again to use this feature.')
     const res = await fetch('/api/workspace', {
@@ -534,7 +531,8 @@ export function SiteMapPicker({
 
   useEffect(() => {
     const q = query.trim()
-    if (q.length < 3 || extractMapsUrl(q) || parseCoordinatesOrMapsLink(q) || PLUS_CODE_RE.test(q)) {
+    if (q.length < 3 || looksLikeUrlOrMapsLink(q) || extractMapsUrl(q) || parseCoordinatesOrMapsLink(q) || PLUS_CODE_RE.test(q)) {
+      setResults([])
       return
     }
     const ctrl = new AbortController()
@@ -674,6 +672,13 @@ export function SiteMapPicker({
           setSearching(false)
         }
       }
+    }
+
+    // Never send raw URLs / unsupported links to Nominatim or Photon text geocoding.
+    if (looksLikeUrlOrMapsLink(q)) {
+      setPinSource(null)
+      setSearchError('Use a Google Maps link (maps.app.goo.gl or google.com/maps), or copy lat, lng')
+      return
     }
 
     // 4. Textual address / landmark search (admin must explicitly pick a result and confirm on the building)
